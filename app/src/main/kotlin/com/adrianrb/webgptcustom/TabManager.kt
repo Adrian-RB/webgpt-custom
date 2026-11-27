@@ -27,6 +27,10 @@ class TabManager(
     private var backgroundPending = false
     private val incoming = ArrayDeque<String>()
     private var draining = false
+    private var confirming = false
+    private var backgroundEpoch = 0L
+    private data class PendingNavigation(val requested: TabState, val original: TabState)
+    private var pendingNavigation: PendingNavigation? = null
 
     private fun notifyUi() = ui.changed(state,busy,engine!=null)
     private fun save(next: BrowserState, required: Boolean = true): Boolean {
@@ -57,17 +61,23 @@ class TabManager(
                     if (disposed || gen!=generation || id!=state.activeId ||
                         (engine!=null && engine?.currentRoute()!=route)) return
                     val before = state.active
-                    val after = before.visit(route,title)
+                    val after = reconcileRoute(before,route,title)
                     if (after!=before) save(state.replace(after),false)
                     if (after.route!=before.route && !busy) {
                         engine?.cancelRestore()
                         restoreSaved(false)
                     }
                 }
+                override fun navigationFailed() {
+                    if (disposed || gen!=generation || id!=state.activeId) return
+                    pendingNavigation = null
+                    notifyUi()
+                }
                 override fun rendererLost() {
                     if (disposed || gen!=generation) return
                     engine = null // adapter already destroyed its view
-                    generation++; operation++; busy = false
+                    generation++; operation++; backgroundEpoch++; busy = false; confirming = false
+                    pendingNavigation = null
                     notifyUi()
                     ui.notice("Browser renderer stopped. Refresh to reopen.")
                     drainIncoming()
@@ -88,22 +98,49 @@ class TabManager(
         notifyUi()
     }
     private fun destroyEngine() {
-        generation++; operation++
+        generation++; operation++; backgroundEpoch++
+        pendingNavigation = null
+        confirming = false
         val old = engine
         engine = null
         old?.close()
     }
+    // Native navigation is speculative until the adapter reports a committed safe route.
+    private fun reconcileRoute(tab: TabState,route: String,title: String?): TabState {
+        val safe = SecurityPolicy.route(route) ?: return tab
+        val pending = pendingNavigation
+        if (pending != null && pending.original.id==tab.id) {
+            pendingNavigation = null
+            val requested = pending.requested
+            if (safe==requested.route) return requested.visit(safe,title)
+            // A redirect commits at the requested history slot, not a second phantom entry.
+            val h=requested.history.toMutableList().apply { set(requested.cursor,safe) }
+            return requested.copy(history=h,title="ChatGPT").visit(safe,title)
+        }
+        return tab.visit(safe,title)
+    }
+    private fun requestNavigation(target: TabState) {
+        val e=engine ?: return
+        val original=state.active
+        pendingNavigation=PendingNavigation(target,original)
+        e.navigate(target.route)
+        target.positions[target.route]?.let { p ->
+            e.restore(target.route,PositionTarget.SAVED,p) { reportRestore(it) }
+        }
+    }
     // Reconcile the live route even if the SPA history notification has not arrived.
     private fun snapshotState(e: BrowserEngine?, snapshot: PageSnapshot?): BrowserState {
-        val live = e?.currentRoute() ?: return state
-        val route = SecurityPolicy.route(live) ?: return state
-        var tab = state.active.visit(route)
-        if (snapshot?.route == route && snapshot.position != null) {
+        val live = e?.currentRoute()
+        val route = SecurityPolicy.route(live ?: e?.checkpointRoute()) ?: return state
+        // Do not consume a pending navigation using the previous committed page.
+        var tab = if (live!=null) reconcileRoute(state.active,route,null) else state.active.visit(route)
+        if (live==route && snapshot?.route == route && snapshot.position != null) {
             tab = tab.savePosition(route,snapshot.position)
         }
         return state.replace(tab)
     }
     private fun idle() {
+        confirming = false
         busy = false
         notifyUi()
         if (backgroundPending && !foreground) {
@@ -136,15 +173,18 @@ class TabManager(
             if (notify) ui.notice("No saved position for this conversation")
             return
         }
-        engine?.restore(tab.route,PositionTarget.SAVED,position) {
-            if (!it) ui.notice("Saved position could not be restored")
-        }
+        engine?.restore(tab.route,PositionTarget.SAVED,position) { reportRestore(it) }
     }
     fun position(target: PositionTarget) {
         if (busy || disposed) return
         if (target==PositionTarget.SAVED) restoreSaved(true)
-        else engine?.restore(state.active.route,target,null) {
-            if (!it) ui.notice("Conversation position unavailable")
+        else engine?.restore(state.active.route,target,null) { reportRestore(it) }
+    }
+    private fun reportRestore(result: RestoreOutcome) {
+        when(result) {
+            RestoreOutcome.EXACT -> Unit
+            RestoreOutcome.APPROXIMATE -> ui.notice("Approximate saved position restored")
+            RestoreOutcome.UNAVAILABLE -> ui.notice("Conversation position unavailable")
         }
     }
     /**
@@ -156,6 +196,7 @@ class TabManager(
         val e = engine
         val id = state.activeId
         val token = ++operation
+        backgroundEpoch++
         busy = true
         notifyUi()
         fun valid() = !disposed && token==operation && engine===e && state.activeId==id
@@ -173,15 +214,23 @@ class TabManager(
             if (!save(next)) { idle(); return }
             if (!correct && e!=null) ui.notice(if (state.active.positions.containsKey(state.active.route))
                 "Using previous saved position" else "Current position unavailable")
-            if (warn && e!=null && snapshot?.work!=WorkState.IDLE) {
+            if (warn && e!=null && (!correct || snapshot?.work!=WorkState.IDLE)) {
+                confirming = true
+                // The captured checkpoint is already durable. If we lost foreground while
+                // capturing, pause now rather than waiting for the confirmation dialog.
+                if (!foreground) {
+                    backgroundPending=false
+                    e.background()
+                }
                 ui.confirmLoss({
                     if (valid()) {
                         // Recapture after the dialog, without repeatedly prompting.
+                        confirming = false
                         busy = false
                         checkpoint(false,action)
                     }
                 },{
-                    if (valid()) idle()
+                    if (valid()) { confirming=false; idle() }
                 })
             } else done()
         }
@@ -219,26 +268,22 @@ class TabManager(
         checkpoint(true) {
             val tab = state.active.move(delta)
             if (tab == state.active) return@checkpoint
-            if (save(state.replace(tab))) {
-                engine?.navigate(tab.route)
-                restoreSaved(false)
-            }
+            requestNavigation(tab)
         }
     }
     fun home() {
         checkpoint(true) {
-            if (save(state.replace(state.active.visit(SecurityPolicy.HOME)))) {
-                engine?.navigate(SecurityPolicy.HOME)
-                restoreSaved(false)
-            }
+            requestNavigation(state.active.visit(SecurityPolicy.HOME))
         }
     }
     fun refresh() {
         if (busy || disposed) return
         if (engine==null) { start(); return }
         checkpoint(true) {
-            engine?.reload()
-            restoreSaved(false)
+            // If a navigation is still loading, retry the intended route, not a stale page.
+            val pending=pendingNavigation
+            if(pending!=null) requestNavigation(pending.requested)
+            else { engine?.reload(); restoreSaved(false) }
         }
     }
     fun backOrExit() {
@@ -249,7 +294,22 @@ class TabManager(
     fun onBackground() {
         foreground = false
         val e = engine ?: return
+        if (busy && confirming) {
+            // A user may leave a confirmation open indefinitely. Save independently
+            // without invalidating the pending confirmation's operation token.
+            val id=state.activeId
+            val token=++backgroundEpoch
+            e.capture { snapshot ->
+                if (disposed || token!=backgroundEpoch || e!==engine || id!=state.activeId) return@capture
+                val next=snapshotState(e,snapshot)
+                save(next,false)
+                if(snapshot?.position==null) ui.notice("Current position unavailable; previous checkpoint retained")
+                if(!foreground) e.background()
+            }
+            return
+        }
         if (busy) { backgroundPending = true; return }
+        backgroundEpoch++
         val id = state.activeId
         val token = ++operation
         busy = true

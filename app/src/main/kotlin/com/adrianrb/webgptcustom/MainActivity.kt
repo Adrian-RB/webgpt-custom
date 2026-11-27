@@ -43,6 +43,25 @@ class MainActivity : Activity(), TabManager.Ui {
     private var lastTabSignature = ""
     private var lastNotice: Toast? = null
     private var confirmation: AlertDialog? = null
+    private var dragDirection=0
+    private val edgeScroll=object: Runnable {
+        override fun run() {
+            if(dragDirection==0 || isFinishing || isDestroyed) return
+            tabScroll.scrollBy(dragDirection*dp(12),0)
+            tabScroll.postDelayed(this,32)
+        }
+    }
+    private fun updateDragEdge(x: Float) {
+        val next=if(x<dp(36)) -1 else if(x>tabScroll.width-dp(36)) 1 else 0
+        if(next==dragDirection) return
+        stopDragEdge()
+        dragDirection=next
+        if(next!=0) tabScroll.post(edgeScroll)
+    }
+    private fun stopDragEdge() {
+        dragDirection=0
+        if(::tabScroll.isInitialized) tabScroll.removeCallbacks(edgeScroll)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,14 +107,23 @@ class MainActivity : Activity(), TabManager.Ui {
         tabScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled=false; isFillViewport=false }
         tabRow = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
         tabScroll.addView(tabRow,ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.MATCH_PARENT))
-        // Scroll the strip while a local tab drag hovers near either edge.
+        // One drag target for the entire strip: edge motion continues even if
+        // Android emits no new location event while the finger stays stationary.
         tabScroll.setOnDragListener { _,event ->
+            val from=event.localState as? String
             when(event.action) {
-                DragEvent.ACTION_DRAG_STARTED -> event.localState is String
-                DragEvent.ACTION_DRAG_LOCATION -> {
-                    val edge=dp(36)
-                    if(event.x<edge) tabScroll.scrollBy(-dp(16),0)
-                    else if(event.x>tabScroll.width-edge) tabScroll.scrollBy(dp(16),0)
+                DragEvent.ACTION_DRAG_STARTED -> { stopDragEdge(); from!=null }
+                DragEvent.ACTION_DRAG_LOCATION -> { updateDragEdge(event.x); true }
+                DragEvent.ACTION_DRAG_EXITED,DragEvent.ACTION_DRAG_ENDED -> { stopDragEdge(); true }
+                DragEvent.ACTION_DROP -> {
+                    stopDragEdge()
+                    val x=event.x+tabScroll.scrollX
+                    val i=(0 until tabRow.childCount).firstOrNull { index ->
+                        val row=tabRow.getChildAt(index)
+                        x>=row.left && x<row.right
+                    }
+                    val target=i?.let { manager.state.tabs.getOrNull(it)?.id }
+                    if(from!=null && target!=null) manager.reorder(from,target)
                     true
                 }
                 else -> true
@@ -159,20 +187,6 @@ class MainActivity : Activity(), TabManager.Ui {
                 row.addView(title,LinearLayout.LayoutParams(-2,dp(48)))
                 row.addView(close,LinearLayout.LayoutParams(dp(48),dp(48)))
                 enableRenameAndDrag(title,tab)
-                row.setOnDragListener { _,event ->
-                    val from=event.localState as? String
-                    when(event.action) {
-                        DragEvent.ACTION_DRAG_STARTED -> from!=null
-                        DragEvent.ACTION_DRAG_LOCATION -> {
-                            val x = row.left + event.x - tabScroll.scrollX
-                            if(x<dp(36)) tabScroll.scrollBy(-dp(16),0)
-                            else if(x>tabScroll.width-dp(36)) tabScroll.scrollBy(dp(16),0)
-                            true
-                        }
-                        DragEvent.ACTION_DROP -> { if(from!=null) manager.reorder(from,tab.id); true }
-                        else -> true
-                    }
-                }
                 tabRow.addView(row,LinearLayout.LayoutParams(-2,dp(48)))
                 if(selected) activeView=row
             }
@@ -246,12 +260,13 @@ class MainActivity : Activity(), TabManager.Ui {
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handleIncoming(intent) }
     override fun onResume() { super.onResume(); if(::manager.isInitialized) manager.onForeground() }
-    override fun onPause() { if(::manager.isInitialized) manager.onBackground(); super.onPause() }
+    override fun onPause() { stopDragEdge(); if(::manager.isInitialized) manager.onBackground(); super.onPause() }
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("requestSequence",requestSequence)
         super.onSaveInstanceState(outState)
     }
     override fun onDestroy() {
+        stopDragEdge()
         confirmation?.dismiss(); confirmation=null
         if(::manager.isInitialized) manager.dispose()
         lastNotice?.cancel()

@@ -81,11 +81,15 @@ object PositionManager {
           else if(y<=max){dest=y;}else{dest=fraction*max;}
           if(!n&&y>0&&max===0)return false;
         }
+        const requested=dest;
         dest=Math.max(0,Math.min(max,dest));
         sc.scrollLeft=Math.max(0,x);sc.scrollTop=dest;
         const actual=sc.scrollTop;
+        const n=anchor?nodes.find(el=>key(el)===anchor):null;
+        const anchorExact=!!n&&Math.abs(n.getBoundingClientRect().top-edge-offset)<=3;
+        const exact=mode!=='SAVED'||(anchor?anchorExact:Math.abs(actual-y)<=3);
         return {ok:Math.abs(actual-dest)<=3,max:max,actual:actual,dest:dest,
-          count:nodes.length,anchorFound:!!(anchor&&nodes.some(n=>key(n)===anchor))};
+          count:nodes.length,anchorFound:!!n,exact:exact&&Math.abs(requested-dest)<=3};
         }catch(e){return false;}})()
     """.trimIndent()
 }

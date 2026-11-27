@@ -31,16 +31,27 @@ class TabManagerTest {
         var busyPage=false
         var unknown=false
         var backgrounded=false
+        var deferNavigation=false
+        var pendingUrl:String?=null
+        var committed:String?=null
         val callbacks=mutableListOf<(PageSnapshot?)->Unit>()
-        override fun navigate(url:String){route=url;events.routeChanged(url,null)}
+        override fun navigate(url:String){
+            if(deferNavigation){pendingUrl=url;committed=route}
+            else {route=url;pendingUrl=null;committed=route;events.routeChanged(url,null)}
+        }
+        fun completeNavigation(url:String=pendingUrl!!){
+            route=url;pendingUrl=null;committed=url;events.routeChanged(url,null)
+        }
+        fun failNavigation(){pendingUrl=null;events.navigationFailed()}
+        override fun checkpointRoute()=if(pendingUrl!=null) committed else route
         override fun reload(){log.add("reload")}
-        override fun currentRoute()=route
+        override fun currentRoute()=if(pendingUrl!=null) null else route
         override fun capture(callback:(PageSnapshot?)->Unit){
             log.add("capture")
             if(deferred)callbacks.add(callback) else callback(PageSnapshot(route,p,if(unknown) WorkState.UNKNOWN else if(busyPage) WorkState.ACTIVE else WorkState.IDLE))
         }
-        override fun restore(route:String,target:PositionTarget,position:Position?,callback:(Boolean)->Unit){
-            log.add("restore");callback(true)
+        override fun restore(route:String,target:PositionTarget,position:Position?,callback:(RestoreOutcome)->Unit){
+            log.add("restore");callback(RestoreOutcome.EXACT)
         }
         override fun cancelRestore(){}
         override fun foreground(){backgrounded=false}
@@ -137,6 +148,56 @@ class TabManagerTest {
         assertEquals(1,f.live)
         assertTrue(f.e.backgrounded)
         assertEquals(p,f.store.disk.active.positions[SecurityPolicy.HOME])
+    }
+    @Test fun backgroundCheckpointWhileConfirmationIsOpen() {
+        val f=Fixture()
+        f.e.busyPage=true
+        f.m.add()
+        assertNotNull(f.ui.warning)
+        f.e.deferred=true
+        f.m.onBackground()
+        assertEquals(1,f.e.callbacks.size)
+        val newer=p.copy(y=800.0)
+        f.e.callbacks.single()(PageSnapshot(f.e.route,newer,WorkState.ACTIVE))
+        assertEquals(newer,f.store.disk.active.positions[f.e.route])
+        assertTrue(f.e.backgrounded)
+        assertEquals(1,f.live)
+        f.m.onForeground()
+        f.ui.cancel!!.invoke()
+        assertEquals(1,f.m.state.tabs.size)
+    }
+    @Test fun failedNativeNavigationDoesNotMoveHistoryCursor() {
+        val f=Fixture()
+        f.e.navigate("https://chatgpt.com/c/a")
+        f.e.navigate("https://chatgpt.com/c/b")
+        val before=f.store.disk.active
+        f.e.deferNavigation=true
+        f.m.go(-1)
+        assertEquals(before.route,f.store.disk.active.route)
+        f.e.failNavigation()
+        assertEquals(before.history,f.store.disk.active.history)
+        assertEquals(before.cursor,f.store.disk.active.cursor)
+    }
+    @Test fun redirectCommitsOnceAtRequestedHistorySlot() {
+        val f=Fixture()
+        f.e.navigate("https://chatgpt.com/c/a")
+        f.e.navigate("https://chatgpt.com/c/b")
+        f.e.deferNavigation=true
+        f.m.go(-1)
+        assertEquals("https://chatgpt.com/c/b",f.store.disk.active.route)
+        f.e.completeNavigation("https://chatgpt.com/c/redirect")
+        assertEquals(listOf(SecurityPolicy.HOME,"https://chatgpt.com/c/redirect","https://chatgpt.com/c/b"),f.store.disk.active.history)
+        assertEquals(1,f.store.disk.active.cursor)
+    }
+    @Test fun switchingDuringProvisionalLoadKeepsCommittedRoute() {
+        val f=Fixture()
+        f.e.navigate("https://chatgpt.com/c/committed")
+        f.e.deferNavigation=true
+        f.e.navigate("https://chatgpt.com/c/provisional")
+        f.m.add()
+        assertNotNull(f.ui.warning)
+        f.ui.warning!!.invoke()
+        assertEquals("https://chatgpt.com/c/committed",f.store.disk.tabs.first().route)
     }
     @Test fun warnThenCancelAndRefresh() {
         val f=Fixture();f.e.busyPage=true

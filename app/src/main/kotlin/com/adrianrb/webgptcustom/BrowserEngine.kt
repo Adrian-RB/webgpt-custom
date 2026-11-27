@@ -5,18 +5,28 @@ import android.content.Intent
 enum class WorkState { IDLE, ACTIVE, UNKNOWN }
 data class PageSnapshot(val route: String, val position: Position?, val work: WorkState)
 enum class PositionTarget { TOP, SAVED, BOTTOM }
+enum class RestoreOutcome { EXACT, APPROXIMATE, UNAVAILABLE }
+
+/** Activity results are valid only for the initiating document and request. */
+data class DocumentRequest(val code: Int,val route: String,val epoch: Long) {
+    fun matches(code: Int,route: String?,epoch: Long): Boolean =
+        this.code==code && this.route==route && this.epoch==epoch
+}
 
 interface BrowserEngine {
     interface Events {
         fun routeChanged(route: String, title: String?)
+        fun navigationFailed() {}
         fun rendererLost()
         fun notice(message: String)
     }
     fun navigate(url: String)
     fun reload()
     fun currentRoute(): String?
+    // Last verified committed route, not the provisional request URL.
+    fun checkpointRoute(): String? = currentRoute()
     fun capture(callback: (PageSnapshot?) -> Unit)
-    fun restore(route: String, target: PositionTarget, position: Position?, callback: (Boolean) -> Unit)
+    fun restore(route: String, target: PositionTarget, position: Position?, callback: (RestoreOutcome) -> Unit)
     fun cancelRestore()
     fun foreground()
     fun background()

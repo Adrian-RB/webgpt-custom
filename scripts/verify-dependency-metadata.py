@@ -61,7 +61,15 @@ def verify(item):
 def main():
     raw=open(sys.argv[1],"rb").read()
     root=ET.fromstring(raw)
+    config=root.find("g:configuration",NS)
+    # Refuse bypasses in the generated checksum file. Only the expected
+    # checksum-verification configuration is permitted.
+    assert config is not None
+    assert {node.tag.split("}")[-1] for node in config} == {"verify-metadata","verify-signatures"}
+    assert config.find("g:verify-metadata",NS).text=="true"
+    assert config.find("g:verify-signatures",NS).text=="false"
     items=[]
+    seen=set()
     for c in root.findall("g:components/g:component",NS):
         group,name,version=(c.attrib[k] for k in ("group","name","version"))
         for a in c.findall("g:artifact",NS):
@@ -69,7 +77,10 @@ def main():
             assert len(hashes)==1 and re.fullmatch(r"[0-9a-f]{64}",hashes[0].attrib["value"])
             artifact=a.attrib["name"]
             assert all(re.fullmatch(r"[A-Za-z0-9_.+-]+",x) and x not in (".","..") for x in (group,name,version,artifact))
-            items.append((group,name,version,artifact,hashes[0].attrib["value"]))
+            key=(group,name,version,artifact)
+            assert key not in seen
+            seen.add(key)
+            items.append((*key,hashes[0].attrib["value"]))
     assert items
     failures=[]
     with cf.ThreadPoolExecutor(max_workers=8) as pool:

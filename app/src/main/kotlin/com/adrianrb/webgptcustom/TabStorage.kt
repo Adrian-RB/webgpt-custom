@@ -22,7 +22,8 @@ class TabStorage(context: Context) : StateStore {
     var recoveryNotice = false
         private set
     private fun primaryMayExist(): Boolean =
-        base.exists() || File(base.path+".bak").exists() || File(base.path+".new").exists()
+        // A .new file alone is an uncommitted first write, not a lost primary.
+        base.exists() || File(base.path+".bak").exists()
     private fun quarantine(raw: ByteArray): Boolean {
         val digest=MessageDigest.getInstance("SHA-256").digest(raw)
         if(quarantinedDigest?.contentEquals(digest)==true) return true

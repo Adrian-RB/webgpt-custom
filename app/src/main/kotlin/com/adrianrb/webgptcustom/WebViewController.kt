@@ -194,7 +194,12 @@ class WebViewController(
             false
         }
         container.addView(w, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT))
-        handler.post { if (!closed && foreground) pollTask.run() }
+        handler.post {
+            if (!closed && foreground) {
+                handler.removeCallbacks(pollTask)
+                pollTask.run()
+            }
+        }
         } catch (error: Exception) {
             // The factory never returns a partially initialized view.
             closed=true

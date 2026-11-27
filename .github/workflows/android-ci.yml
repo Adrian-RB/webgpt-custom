@@ -36,14 +36,26 @@ jobs:
           bash gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
           bash gradlew --no-daemon :app:dependencies --configuration debugRuntimeClasspath
       - name: Record development artifact provenance
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/chat/v0.0.1')
         run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          signer=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)
+          "$signer" verify --verbose "$apk"
+          "$aapt" dump badging "$apk" | tee /tmp/webgpt-badging.txt
+          grep -F "package: name='com.adrianrb.webgptcustom.dev' versionCode='1' versionName='0.0.1-dev'" /tmp/webgpt-badging.txt
+          "$aapt" dump permissions "$apk" | tee /tmp/webgpt-permissions.txt
+          test "$(grep -c '^uses-permission:' /tmp/webgpt-permissions.txt)" -eq 2
+          grep -F "android.permission.INTERNET" /tmp/webgpt-permissions.txt
+          grep -F "android.permission.RECORD_AUDIO" /tmp/webgpt-permissions.txt
           mkdir -p artifacts
-          cp app/build/outputs/apk/debug/app-debug.apk artifacts/webgpt-custom-0.0.1-dev.apk
+          cp "$apk" artifacts/webgpt-custom-0.0.1-dev.apk
+          cp /tmp/webgpt-badging.txt /tmp/webgpt-permissions.txt artifacts/
           git rev-parse HEAD > artifacts/SOURCE_COMMIT.txt
           (cd artifacts && sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/chat/v0.0.1')
         with:
           name: webgpt-custom-dev
           path: artifacts/

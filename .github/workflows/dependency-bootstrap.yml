@@ -23,7 +23,10 @@ jobs:
           if test -s gradle/verification-metadata.xml; then echo 'Existing verification metadata; no regeneration'; exit 0; fi
           bash gradlew --no-daemon --write-verification-metadata sha256 :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
           test -s gradle/verification-metadata.xml
+      - name: Independently compare against upstream artifact bytes
+        run: python3 scripts/verify-dependency-metadata.py gradle/verification-metadata.xml
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: dependency-verification-candidate
           path: gradle/verification-metadata.xml

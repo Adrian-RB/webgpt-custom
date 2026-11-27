@@ -166,6 +166,27 @@ class TabManagerTest {
         f.ui.cancel!!.invoke()
         assertEquals(1,f.m.state.tabs.size)
     }
+    @Test fun renameDuringPendingNavigationSurvivesCommit() {
+        val f=Fixture()
+        f.e.navigate("https://chatgpt.com/c/a")
+        f.e.navigate("https://chatgpt.com/c/b")
+        f.e.deferNavigation=true
+        f.m.go(-1)
+        f.m.rename(f.m.state.activeId,"My tab")
+        f.e.completeNavigation()
+        assertEquals("My tab",f.store.disk.active.customTitle)
+        assertEquals("https://chatgpt.com/c/a",f.store.disk.active.route)
+    }
+    @Test fun duplicateBackgroundCallbackCannotOverwriteCheckpoint() {
+        val f=Fixture()
+        f.e.deferred=true
+        f.m.onBackground()
+        val callback=f.e.callbacks.single()
+        val saved=p.copy(savedAt=10)
+        callback(PageSnapshot(f.e.route,saved,WorkState.IDLE))
+        callback(PageSnapshot(f.e.route,p.copy(y=999.0,savedAt=11),WorkState.IDLE))
+        assertEquals(saved,f.store.disk.active.positions[f.e.route])
+    }
     @Test fun failedNativeNavigationDoesNotMoveHistoryCursor() {
         val f=Fixture()
         f.e.navigate("https://chatgpt.com/c/a")

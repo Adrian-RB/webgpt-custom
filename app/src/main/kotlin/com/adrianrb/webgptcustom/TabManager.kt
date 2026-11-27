@@ -111,7 +111,9 @@ class TabManager(
         val pending = pendingNavigation
         if (pending != null && pending.original.id==tab.id) {
             pendingNavigation = null
-            val requested = pending.requested
+            // Keep live metadata (rename, saved positions) when navigation commits.
+            val requested = tab.copy(history=pending.requested.history,
+                cursor=pending.requested.cursor,title=pending.requested.title)
             if (safe==requested.route) return requested.visit(safe,title)
             // A redirect commits at the requested history slot, not a second phantom entry.
             val h=requested.history.toMutableList().apply { set(requested.cursor,safe) }
@@ -119,13 +121,21 @@ class TabManager(
         }
         return tab.visit(safe,title)
     }
+    private fun restoreOn(e: BrowserEngine, route: String, target: PositionTarget, position: Position?) {
+        val gen=generation
+        val id=state.activeId
+        e.restore(route,target,position) { result ->
+            if (!disposed && gen==generation && engine===e && state.activeId==id &&
+                e.currentRoute()==route) reportRestore(result)
+        }
+    }
     private fun requestNavigation(target: TabState) {
         val e=engine ?: return
         val original=state.active
         pendingNavigation=PendingNavigation(target,original)
         e.navigate(target.route)
         target.positions[target.route]?.let { p ->
-            e.restore(target.route,PositionTarget.SAVED,p) { reportRestore(it) }
+            restoreOn(e,target.route,PositionTarget.SAVED,p)
         }
     }
     // Reconcile the live route even if the SPA history notification has not arrived.
@@ -135,7 +145,9 @@ class TabManager(
         // Do not consume a pending navigation using the previous committed page.
         var tab = if (live!=null) reconcileRoute(state.active,route,null) else state.active.visit(route)
         if (live==route && snapshot?.route == route && snapshot.position != null) {
-            tab = tab.savePosition(route,snapshot.position)
+            val previous=tab.positions[route]
+            if(previous==null || snapshot.position.savedAt>=previous.savedAt)
+                tab = tab.savePosition(route,snapshot.position)
         }
         return state.replace(tab)
     }
@@ -173,12 +185,12 @@ class TabManager(
             if (notify) ui.notice("No saved position for this conversation")
             return
         }
-        engine?.restore(tab.route,PositionTarget.SAVED,position) { reportRestore(it) }
+        engine?.let { restoreOn(it,tab.route,PositionTarget.SAVED,position) }
     }
     fun position(target: PositionTarget) {
         if (busy || disposed) return
         if (target==PositionTarget.SAVED) restoreSaved(true)
-        else engine?.restore(state.active.route,target,null) { reportRestore(it) }
+        else engine?.let { restoreOn(it,state.active.route,target,null) }
     }
     private fun reportRestore(result: RestoreOutcome) {
         when(result) {
@@ -206,8 +218,10 @@ class TabManager(
             action()
             if (!disposed) idle()
         }
+        var captureHandled=false
         fun captured(snapshot: PageSnapshot?) {
-            if (!valid()) return
+            if (!valid() || captureHandled) return
+            captureHandled=true
             val next = snapshotState(e,snapshot)
             val correct = snapshot!=null && snapshot.route==next.active.route &&
                 e?.currentRoute()==next.active.route && snapshot.position!=null
@@ -299,8 +313,10 @@ class TabManager(
             // without invalidating the pending confirmation's operation token.
             val id=state.activeId
             val token=++backgroundEpoch
+            var handled=false
             e.capture { snapshot ->
-                if (disposed || token!=backgroundEpoch || e!==engine || id!=state.activeId) return@capture
+                if (disposed || token!=backgroundEpoch || e!==engine || id!=state.activeId || handled) return@capture
+                handled=true
                 val next=snapshotState(e,snapshot)
                 save(next,false)
                 if(snapshot?.position==null) ui.notice("Current position unavailable; previous checkpoint retained")
@@ -314,8 +330,10 @@ class TabManager(
         val token = ++operation
         busy = true
         notifyUi()
+        var handled=false
         e.capture { snapshot ->
-            if (disposed || token!=operation || e!==engine || id!=state.activeId) return@capture
+            if (disposed || token!=operation || e!==engine || id!=state.activeId || handled) return@capture
+            handled=true
             val next = snapshotState(e,snapshot)
             save(next,false)
             if (snapshot?.position==null || snapshot.route!=next.active.route)

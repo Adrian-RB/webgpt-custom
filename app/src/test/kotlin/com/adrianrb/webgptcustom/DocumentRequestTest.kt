@@ -13,4 +13,12 @@ class DocumentRequestTest {
         assertFalse(r.matches(101,route,4))
         assertFalse(r.matches(101,null,3))
     }
+    @Test fun rejectMalformedOrExcessSelection() {
+        val allow: (String)->Boolean = { it.startsWith("content:") }
+        assertEquals(listOf("content:a"),validateSelection(listOf("content:a"),false,allow))
+        assertNull(validateSelection(listOf("content:a","content:b"),false,allow))
+        assertNull(validateSelection(listOf("content:a",null),true,allow))
+        assertNull(validateSelection(listOf("content:a","file:b"),true,allow))
+        assertEquals(listOf("content:a","content:b"),validateSelection(listOf("content:a","content:b"),true,allow))
+    }
 }

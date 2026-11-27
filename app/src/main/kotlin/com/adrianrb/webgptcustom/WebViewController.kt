@@ -33,22 +33,24 @@ class WebViewController(
     private val events: BrowserEngine.Events, private val requestCode: () -> Int
 ) : BrowserEngine {
     private val handler = Handler(Looper.getMainLooper())
-    private var view: WebView? = WebView(activity)
+    private var view: WebView? = null
     private var closed = false
     private var loading = false
     private var awaitingStart = false
     private var lastStarted: String? = null
     private data class PendingDownload(val request: DocumentRequest,val spec: DownloadSpec)
-    private data class PendingUpload(val request: DocumentRequest,
+    private data class PendingUpload(val request: DocumentRequest,val multiple: Boolean,
                                      val callback: ValueCallback<Array<Uri>>)
     private var downloadPicker: PendingDownload? = null
     private var committedSafe: String? = null
     private var failed = false
+    private var securityBlocked = false
     private var lastRoute: String? = null
     private var lastTitle: String? = null
     private var documentEpoch = 0L
     private var restoreEpoch = 0L
     private var restoring = false
+    private var restoreRoute: String? = null
     private var restoreCallback: ((RestoreOutcome) -> Unit)? = null
     private var picker: PendingUpload? = null
     private var permission: PermissionRequest? = null
@@ -61,7 +63,11 @@ class WebViewController(
     private var touchY = 0f
 
     init {
-        val w = checkNotNull(view)
+        // Do not even instantiate a second view if the host is occupied.
+        check(container.childCount == 0) { "Existing browser view must be destroyed first" }
+        val w = WebView(activity)
+        view=w
+        try {
         WebView.setWebContentsDebuggingEnabled(false)
         w.settings.apply {
             javaScriptEnabled = true
@@ -98,12 +104,12 @@ class WebViewController(
                 return null
             }
             override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-                if (closed) return
+                if (closed || securityBlocked) return
                 if (!SecurityPolicy.internal(url)) {
-                    v.stopLoading()
-                    events.notice("Unsafe navigation blocked")
+                    containUnsafeNavigation(v)
                     return
                 }
+                if (!loading || (restoreRoute!=null && SecurityPolicy.route(url)!=restoreRoute)) cancelRestore()
                 documentEpoch++
                 cancelPending()
                 loading = true
@@ -150,8 +156,11 @@ class WebViewController(
             override fun onShowFileChooser(v: WebView, callback: ValueCallback<Array<Uri>>,
                                            params: FileChooserParams): Boolean {
                 val route=currentRoute()
-                if (closed || route==null || !SecurityPolicy.chatOrigin(v.url) ||
-                    params.mode !in listOf(FileChooserParams.MODE_OPEN,FileChooserParams.MODE_OPEN_MULTIPLE)) return false
+                if (closed || securityBlocked || route==null || !SecurityPolicy.chatOrigin(v.url) ||
+                    params.mode !in listOf(FileChooserParams.MODE_OPEN,FileChooserParams.MODE_OPEN_MULTIPLE)) {
+                    callback.onReceiveValue(null)
+                    return true
+                }
                 picker?.callback?.onReceiveValue(null)
                 picker = null
                 val code = requestCode()
@@ -163,7 +172,7 @@ class WebViewController(
                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                picker = PendingUpload(DocumentRequest(code,route,documentEpoch),callback)
+                picker = PendingUpload(DocumentRequest(code,route,documentEpoch),params.mode==FileChooserParams.MODE_OPEN_MULTIPLE,callback)
                 return try { activity.startActivityForResult(intent,code); true }
                 catch (_: Exception) { picker = null; callback.onReceiveValue(null); true }
             }
@@ -183,20 +192,35 @@ class WebViewController(
                     android.view.KeyEvent.KEYCODE_DPAD_UP,android.view.KeyEvent.KEYCODE_DPAD_DOWN)) cancelRestore()
             false
         }
-        check(container.childCount == 0) { "Existing browser view must be destroyed first" }
         container.addView(w, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT))
         handler.post { if (!closed) pollTask.run() }
+        } catch (error: Exception) {
+            // The factory never returns a partially initialized view.
+            closed=true
+            handler.removeCallbacksAndMessages(null)
+            view=null
+            runCatching { (w.parent as? ViewGroup)?.removeView(w) }
+            runCatching { w.destroy() }
+            throw error
+        }
     }
     private val pollTask = object : Runnable {
         override fun run() {
             if (closed) return
             val w = view ?: return
-            if (foreground && !loading && !failed) publishRoute(w.url,w.title)
+            if (foreground && !loading && !failed && !securityBlocked) {
+                val url=w.url
+                if(url!=null && url!="about:blank" && !SecurityPolicy.internal(url)) {
+                    containUnsafeNavigation(w)
+                    return
+                }
+                publishRoute(url,w.title)
+            }
             handler.postDelayed(this,1000)
         }
     }
     private fun overrideNavigation(url: String, gesture: Boolean): Boolean {
-        if (closed) return true
+        if (closed || securityBlocked) return true
         if (SecurityPolicy.internal(url)) return false
         if (gesture && SecurityPolicy.isHttps(url)) {
             try {
@@ -206,10 +230,39 @@ class WebViewController(
         } else events.notice("External or unsafe navigation blocked")
         return true
     }
+    private fun containUnsafeNavigation(v: WebView) {
+        if(closed || securityBlocked || view!==v) return
+        securityBlocked=true
+        failed=true
+        loading=false
+        documentEpoch++
+        cancelRestore()
+        cancelPending()
+        // Stop and disable scripting before disposing; never leave an untrusted
+        // document available to the app's file/permission/position callbacks.
+        runCatching { v.stopLoading() }
+        runCatching { v.settings.javaScriptEnabled=false }
+        events.notice("Unsafe navigation blocked")
+        handler.post {
+            if(!closed && view===v) {
+                disposeView(false)
+                events.rendererLost()
+            }
+        }
+    }
     private fun commitDocument(v: WebView,url: String?) {
-        if(closed || failed || awaitingStart || !SecurityPolicy.internal(url) || !SecurityPolicy.internal(v.url)) return
-        if(lastStarted!=null && lastStarted!=url && SecurityPolicy.route(lastStarted)!=SecurityPolicy.route(url)) return
-        if(v.url!=url && (SecurityPolicy.route(url)==null || SecurityPolicy.route(v.url)!=SecurityPolicy.route(url))) return
+        if(closed || securityBlocked || failed || awaitingStart || view!==v) return
+        if(!SecurityPolicy.internal(v.url)) {
+            if(v.url!=null && v.url!="about:blank") containUnsafeNavigation(v)
+            return
+        }
+        if(!SecurityPolicy.internal(url)) return
+        val started=lastStarted
+        // The latest started URL can differ from a SPA route at visible commit.
+        // Match the actual callback to the current/start URL, not an unrelated older load.
+        val matchesCurrent=url==v.url || (SecurityPolicy.route(url)!=null && SecurityPolicy.route(url)==SecurityPolicy.route(v.url))
+        val matchesStart=url==started || (SecurityPolicy.route(url)!=null && SecurityPolicy.route(url)==SecurityPolicy.route(started))
+        if(!matchesCurrent && !(loading && matchesStart)) return
         val wasLoading=loading
         loading=false
         publishRoute(v.url,v.title)
@@ -228,6 +281,7 @@ class WebViewController(
         val route = SecurityPolicy.route(url)
         if (route!=null) committedSafe=route
         if (route != lastRoute) {
+            if(restoreRoute!=null && restoreRoute!=route) cancelRestore()
             if (lastRoute != null) {
                 documentEpoch++
                 cancelPending()
@@ -242,10 +296,10 @@ class WebViewController(
             events.routeChanged(route,label)
         }
     }
-    override fun currentRoute() = if (loading || awaitingStart || failed) null else SecurityPolicy.route(view?.url)
+    override fun currentRoute() = if (closed || securityBlocked || loading || awaitingStart || failed) null else SecurityPolicy.route(view?.url)
     override fun checkpointRoute() = currentRoute() ?: committedSafe
     override fun navigate(url: String) {
-        if (closed || !SecurityPolicy.internal(url)) return
+        if (closed || securityBlocked || !SecurityPolicy.internal(url)) return
         cancelRestore()
         cancelPending()
         documentEpoch++
@@ -256,7 +310,7 @@ class WebViewController(
         view?.loadUrl(url)
     }
     override fun reload() {
-        if (closed) return
+        if (closed || securityBlocked) return
         if (failed || !SecurityPolicy.internal(view?.url)) { navigate(committedSafe ?: SecurityPolicy.HOME); return }
         cancelRestore()
         cancelPending()
@@ -296,6 +350,7 @@ class WebViewController(
         cancelRestore()
         if (closed || (target == PositionTarget.SAVED && position == null)) { callback(RestoreOutcome.UNAVAILABLE); return }
         restoring = true
+        restoreRoute=route
         restoreCallback = callback
         val token = restoreEpoch
         val start = SystemClock.uptimeMillis()
@@ -333,6 +388,7 @@ class WebViewController(
         if (token != restoreEpoch || !restoring) return
         restoreEpoch++
         restoring = false
+        restoreRoute=null
         val cb = restoreCallback
         restoreCallback = null
         cb?.invoke(outcome)
@@ -340,11 +396,12 @@ class WebViewController(
     override fun cancelRestore() {
         restoreEpoch++
         restoring = false
+        restoreRoute=null
         // User/navigation cancellation is intentional, not a restore error.
         restoreCallback = null
     }
     private fun requestMicrophone(request: PermissionRequest) {
-        if (closed || !foreground || !SecurityPolicy.chatOrigin(request.origin.toString()) ||
+        if (closed || securityBlocked || !foreground || currentRoute()==null || !SecurityPolicy.chatOrigin(request.origin.toString()) ||
             !SecurityPolicy.chatOrigin(view?.url) ||
             request.origin.host != Uri.parse(view?.url ?: "").host ||
             !request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))) {
@@ -410,9 +467,10 @@ class WebViewController(
         picker = null
         val uris = if (result == Activity.RESULT_OK && p.request.matches(code,currentRoute(),documentEpoch) && SecurityPolicy.chatOrigin(view?.url)) {
             val clip = data?.clipData
-            val list = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri }
-                else listOfNotNull(data?.data)
-            list.filter { hasGrant(it,Intent.FLAG_GRANT_READ_URI_PERMISSION) }.takeIf { it.size == list.size && it.isNotEmpty() }?.toTypedArray()
+            val list: List<Uri?> = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri }
+                else listOf(data?.data)
+            val valid=validateSelection(list,p.multiple) { hasGrant(it,Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            valid?.toTypedArray()
         } else null
         p.callback.onReceiveValue(uris)
         return true

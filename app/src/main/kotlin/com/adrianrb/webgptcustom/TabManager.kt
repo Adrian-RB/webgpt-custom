@@ -29,6 +29,7 @@ class TabManager(
     private var draining = false
     private var confirming = false
     private var backgroundEpoch = 0L
+    private var restoreRequest = 0L
     private data class PendingNavigation(val requested: TabState, val original: TabState)
     private var pendingNavigation: PendingNavigation? = null
 
@@ -79,7 +80,7 @@ class TabManager(
                     generation++; operation++; backgroundEpoch++; busy = false; confirming = false
                     pendingNavigation = null
                     notifyUi()
-                    ui.notice("Browser renderer stopped. Refresh to reopen.")
+                    ui.notice("Browser view closed. Refresh to reopen.")
                     drainIncoming()
                 }
                 override fun notice(message: String) {
@@ -124,9 +125,10 @@ class TabManager(
     private fun restoreOn(e: BrowserEngine, route: String, target: PositionTarget, position: Position?) {
         val gen=generation
         val id=state.activeId
+        val request=++restoreRequest
         e.restore(route,target,position) { result ->
-            if (!disposed && gen==generation && engine===e && state.activeId==id &&
-                e.currentRoute()==route) reportRestore(result)
+            if (!disposed && gen==generation && engine===e && state.activeId==id && request==restoreRequest &&
+                (e.currentRoute()==route || (result==RestoreOutcome.UNAVAILABLE && state.active.route==route))) reportRestore(result)
         }
     }
     private fun requestNavigation(target: TabState) {

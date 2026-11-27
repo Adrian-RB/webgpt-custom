@@ -34,3 +34,10 @@ interface BrowserEngine {
     fun permissionResult(code: Int, grants: IntArray): Boolean
     fun close()
 }
+
+/** Reject an entire malformed picker result instead of uploading a partial subset. */
+fun <T: Any> validateSelection(items: List<T?>,multiple: Boolean,allowed: (T)->Boolean): List<T>? {
+    if(items.isEmpty() || (!multiple && items.size!=1)) return null
+    val result=items.filterNotNull()
+    return result.takeIf { it.size==items.size && it.all(allowed) }
+}

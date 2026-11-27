@@ -8,6 +8,8 @@ jobs:
   release:
     if: github.repository == 'Adrian-RB/webgpt-custom'
     runs-on: ubuntu-latest
+    # Configure this GitHub Environment with required reviewer and protected tags before release.
+    environment: release
     timeout-minutes: 30
     permissions:
       contents: write

@@ -11,3 +11,7 @@ Owner approved the following on 2026-11-27. Recording does not authorize impleme
 
 v0.0.1: [approved design](design/V0.0.1.md). v0.0.2: [approved experiment direction](design/V0.0.2_GECKOVIEW.md).
 Do not bundle two engines in one APK, change primary engine, or advance milestones without owner approval. Reassess later milestones using measured results.
+
+## Download compatibility — owner-requested 2026-11-27
+
+- **Planned: user-initiated `blob:` URL downloads (target version TBD).** Fix the Android `Can only download HTTP/HTTPS URIs` failure observed when downloading generated ChatGPT attachments. Handle blob data within the originating trusted engine/session rather than passing the blob URL to DownloadManager. Preserve normal HTTPS downloads and attachment uploads. Use safe destination/filename handling, bounded memory, truthful completion and cancellation/failure cleanup; avoid unrestricted native JavaScript bridges or private-data logging. Validate small and large synthetic ZIP downloads byte-for-byte, cancellation, stale sessions and untrusted origins, plus owner-controlled live ChatGPT attachment downloads. Apply equivalent security and compatibility criteria to the later GeckoView experiment. Detailed design and implementation require separate approval.

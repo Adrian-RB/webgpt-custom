@@ -39,7 +39,7 @@ function message(parent,id,y) {
 }
 const first=message(sc,'a',0), middle=message(sc,'b',800), last=message(code,'c',1800);
 let messages=[first,middle,last];
-let composer={value:'',querySelector:()=>null,isContentEditable:false};
+let composer={value:'',querySelector:()=>null,isContentEditable:false,textContent:''};
 let busy=false;
 main.querySelectorAll=selector=>selector==='[data-message-id]'?messages:[];
 const document={scrollingElement:root,documentElement:root,readyState:'complete',
@@ -52,6 +52,13 @@ assert.equal(capture.anchor,'b');assert.equal(capture.y,700);assert.equal(captur
 assert.equal(code.scrollTop,10);
 composer.value='private fixture';assert.equal(execute(1).work,'ACTIVE');
 composer.value='';busy=true;assert.equal(execute(1).work,'ACTIVE');busy=false;
+// A ProseMirror-style empty paragraph with a trailing BR is not a draft.
+composer={isContentEditable:true,textContent:'',querySelector:selector=>selector.includes('p:not(:empty)')?{}:null};
+assert.equal(execute(1).work,'IDLE');
+composer.textContent='draft';assert.equal(execute(1).work,'ACTIVE');
+composer.textContent='';
+composer.closest=()=>({querySelector:()=>({})});
+assert.equal(execute(1).work,'ACTIVE');
 composer=null;assert.equal(execute(1).work,'UNKNOWN');
 sc.scrollTop=0;
 let result=execute(2,{anchor:'b',offset:100});
@@ -66,6 +73,11 @@ messages=[first,middle,last];
 assert.equal(execute(2,{anchor:'b',offset:100}).actual,700);
 let fallback=execute(2,{anchor:'missing',y:400,fallback:true});
 assert.equal(fallback.actual,400);assert.equal(fallback.exact,false);
+// Turn indexes are not stable message IDs; do not persist them as anchors.
+middle.getAttribute=k=>k==='data-testid'?'conversation-turn-2':null;
+sc.scrollTop=700;
+messages=[middle];
+assert.equal(execute(1).anchor,null);
 context.location.pathname='/c/another';
 assert.equal(execute(1),null);
 console.log('PositionManager synthetic DOM fixtures passed');

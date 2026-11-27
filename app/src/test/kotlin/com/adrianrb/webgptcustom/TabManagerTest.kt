@@ -221,6 +221,17 @@ class TabManagerTest {
         f.ui.warning!!.invoke()
         assertEquals("https://chatgpt.com/c/committed",f.store.disk.tabs.first().route)
     }
+    @Test fun validLaterCaptureSurvivesClockRollback() {
+        val f=Fixture()
+        f.e.deferred=true
+        f.m.onBackground()
+        f.e.callbacks.last()(PageSnapshot(f.e.route,p.copy(savedAt=500),WorkState.IDLE))
+        f.m.onForeground()
+        f.m.onBackground()
+        f.e.callbacks.last()(PageSnapshot(f.e.route,p.copy(y=900.0,savedAt=1),WorkState.IDLE))
+        assertEquals(900.0,f.store.disk.active.positions[f.e.route]!!.y,0.0)
+        assertEquals(500L,f.store.disk.active.positions[f.e.route]!!.savedAt)
+    }
     @Test fun unavailablePositionWithConfirmedIdleDoesNotPrompt() {
         val f=Fixture()
         f.e.positionAvailable=false

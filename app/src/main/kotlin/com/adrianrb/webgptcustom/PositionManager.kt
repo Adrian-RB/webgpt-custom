@@ -49,7 +49,9 @@ object PositionManager {
         if(nodes.length&&!nodes.every(n=>sc.contains(n)))return null;
         const edge=sc===root?0:sc.getBoundingClientRect().top;
         const max=Math.max(0,sc.scrollHeight-sc.clientHeight);
-        function key(n){let k=n.getAttribute('data-message-id')||n.getAttribute('data-testid')||'';
+        // Ordinal conversation-turn test IDs can change when a response is regenerated.
+        // Only use a real message ID as a stable anchor; otherwise use coordinates.
+        function key(n){let k=n.getAttribute('data-message-id')||'';
             return /^[A-Za-z0-9_-]{1,200}$/.test(k)?k:null;}
     """.trimIndent()
     fun capture(route: String): String = """
@@ -57,12 +59,17 @@ object PositionManager {
         ${prelude(route)}
         const visible=nodes.find(n=>{let r=n.getBoundingClientRect();return r.bottom>edge+1&&r.top<edge+sc.clientHeight&&key(n);});
         const composer=document.querySelector('#prompt-textarea,[data-testid="prompt-textarea"]');
-        const draft=!!(composer&&((composer.value||'').length||composer.querySelector('p:not(:empty),img,span:not(:empty)')||
-            (composer.isContentEditable&&Array.from(composer.childNodes).some(n=>n.nodeType===3&&n.length>0))));
+        // An empty rich-text composer commonly contains a paragraph with a trailing <br>.
+        // Check only an in-page boolean; never return draft text or attachment names.
+        const draft=!!(composer&&((typeof composer.value==='string'&&composer.value.length>0)||
+            (composer.isContentEditable&&(composer.textContent||'').trim().length>0)||
+            composer.querySelector('img,[data-testid*="attachment-preview"],[data-testid*="file-preview"]')));
+        const form=composer&&typeof composer.closest==='function'?composer.closest('form'):null;
+        const attachment=!!(form&&form.querySelector('[data-testid*="attachment-preview"],[data-testid*="file-preview"],[data-testid*="remove-attachment"]'));
         const busy=!!document.querySelector('[data-testid="stop-button"],[data-testid*="upload-progress"],[aria-label="Stop generating"]');
         return {route:expected,anchor:visible?key(visible):null,offset:visible?visible.getBoundingClientRect().top-edge:0,
           x:Math.max(0,sc.scrollLeft),y:Math.max(0,sc.scrollTop),fraction:max?Math.max(0,Math.min(1,sc.scrollTop/max)):0,
-          work:(draft||busy)?'ACTIVE':(composer?'IDLE':'UNKNOWN')};
+          work:(draft||attachment||busy)?'ACTIVE':(composer?'IDLE':'UNKNOWN')};
         }catch(e){return null;}})()
     """.trimIndent()
     fun restore(route: String,target: PositionTarget,p: Position?,allowFallback: Boolean): String = """

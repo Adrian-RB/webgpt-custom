@@ -5,6 +5,7 @@ import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 
 interface StateStore {
     fun read(): BrowserState
@@ -17,17 +18,30 @@ class TabStorage(context: Context) : StateStore {
     private val file = AtomicFile(base)
     private val recovery = AtomicFile(File(directory,"tabs-v1-last-good.json"))
     private var writeBlocked = false
+    private var quarantinedDigest: ByteArray? = null
     var recoveryNotice = false
         private set
+    private fun primaryMayExist(): Boolean =
+        base.exists() || File(base.path+".bak").exists() || File(base.path+".new").exists()
+    private fun quarantine(raw: ByteArray): Boolean {
+        val digest=MessageDigest.getInstance("SHA-256").digest(raw)
+        if(quarantinedDigest?.contentEquals(digest)==true) return true
+        val copy=AtomicFile(File(directory,"tabs-v1-corrupt-"+java.util.UUID.randomUUID()+".json"))
+        if(!writeBytes(copy,raw)) return false
+        quarantinedDigest=digest
+        recoveryNotice=true
+        return true
+    }
     override fun read(): BrowserState {
-        val raw = try { file.readFully() } catch (_: java.io.FileNotFoundException) { null }
-            catch (_: Exception) { recoveryNotice = true; writeBlocked = true; null }
+        val raw = try { file.readFully() } catch (_: java.io.FileNotFoundException) {
+            if(primaryMayExist()) { recoveryNotice=true; writeBlocked=true }
+            null
+        } catch (_: Exception) { recoveryNotice = true; writeBlocked = true; null }
         if (raw != null) {
             try { return decode(JSONObject(String(raw,Charsets.UTF_8))) } catch (_: Exception) {
                 recoveryNotice = true
                 // Never replace unreadable metadata until a private copy is durable.
-                val quarantine = AtomicFile(File(directory,"tabs-v1-corrupt-"+System.currentTimeMillis()+".json"))
-                if (!writeBytes(quarantine,raw)) writeBlocked = true
+                if (!quarantine(raw)) writeBlocked = true
             }
         }
         return try {
@@ -41,10 +55,18 @@ class TabStorage(context: Context) : StateStore {
         val bytes = try { encode(state).toString().toByteArray(Charsets.UTF_8) }
         catch (_: Exception) { return false }
         // Keep a separate last-known-good copy before replacing the primary.
-        val previous = try { file.readFully().takeIf {
-            runCatching { decode(JSONObject(String(it,Charsets.UTF_8))) }.isSuccess
-        } } catch (_: Exception) { null }
-        if (previous != null && !writeBytes(recovery,previous)) return false
+        val previous = try { file.readFully() } catch (_: java.io.FileNotFoundException) {
+            if(primaryMayExist()) return false
+            null
+        } catch (_: Exception) { return false }
+        if(previous!=null) {
+            if(previous.contentEquals(bytes)) return true // already durable; avoid redundant fsyncs
+            if(runCatching { decode(JSONObject(String(previous,Charsets.UTF_8))) }.isSuccess) {
+                if(!writeBytes(recovery,previous)) return false
+            } else if(!quarantine(previous)) {
+                return false
+            }
+        }
         return writeBytes(file,bytes)
     }
     private fun writeBytes(target: AtomicFile,bytes: ByteArray): Boolean {

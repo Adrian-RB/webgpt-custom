@@ -194,7 +194,7 @@ class WebViewController(
             false
         }
         container.addView(w, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT))
-        handler.post { if (!closed) pollTask.run() }
+        handler.post { if (!closed && foreground) pollTask.run() }
         } catch (error: Exception) {
             // The factory never returns a partially initialized view.
             closed=true
@@ -207,9 +207,9 @@ class WebViewController(
     }
     private val pollTask = object : Runnable {
         override fun run() {
-            if (closed) return
+            if (closed || !foreground) return
             val w = view ?: return
-            if (foreground && !loading && !failed && !securityBlocked) {
+            if (!loading && !failed && !securityBlocked) {
                 val url=w.url
                 if(url!=null && url!="about:blank" && !SecurityPolicy.internal(url)) {
                     containUnsafeNavigation(w)
@@ -512,8 +512,18 @@ class WebViewController(
         runCatching { cancelPermission(true) }
         downloadDialog?.dismiss(); downloadDialog = null
     }
-    override fun foreground() { foreground = true; view?.onResume() }
-    override fun background() { foreground = false; view?.onPause() }
+    override fun foreground() {
+        if(closed) return
+        foreground=true
+        view?.onResume()
+        handler.removeCallbacks(pollTask)
+        handler.post(pollTask)
+    }
+    override fun background() {
+        foreground=false
+        handler.removeCallbacks(pollTask)
+        view?.onPause()
+    }
     override fun close() = disposeView(false)
     private fun disposeView(rendererGone: Boolean) {
         if (closed) return

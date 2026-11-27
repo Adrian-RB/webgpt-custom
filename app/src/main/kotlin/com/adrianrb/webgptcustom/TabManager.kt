@@ -150,8 +150,10 @@ class TabManager(
         var tab = if (live!=null) reconcileRoute(state.active,route,null) else state.active.visit(route)
         if (live==route && snapshot?.route == route && snapshot.position != null) {
             val previous=tab.positions[route]
-            if(previous==null || snapshot.position.savedAt>=previous.savedAt)
-                tab = tab.savePosition(route,snapshot.position)
+            // Operation/generation guards establish ordering. Preserve monotonic metadata
+            // even when Android's wall clock moves backward.
+            val position=snapshot.position.copy(savedAt=maxOf(snapshot.position.savedAt,previous?.savedAt ?: 0L))
+            tab = tab.savePosition(route,position)
         }
         return state.replace(tab)
     }
@@ -169,6 +171,8 @@ class TabManager(
     }
     fun incoming(url: String) {
         val route = SecurityPolicy.route(url) ?: return
+        // Repeated delivery of an identical deep link need not queue duplicate work.
+        if(incoming.lastOrNull()==route) return
         incoming.addLast(route)
         drainIncoming()
     }

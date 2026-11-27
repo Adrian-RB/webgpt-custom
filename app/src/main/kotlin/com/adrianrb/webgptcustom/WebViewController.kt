@@ -119,7 +119,8 @@ class WebViewController(
                 // Do not record a provisional navigation as a committed route.
             }
             override fun doUpdateVisitedHistory(v: WebView, url: String?, isReload: Boolean) {
-                if (!closed && !loading && !failed && SecurityPolicy.route(url)==SecurityPolicy.route(v.url)) publishRoute(v.url,null)
+                if (!closed && !securityBlocked && !loading && !failed && SecurityPolicy.route(url)!=null &&
+                    SecurityPolicy.route(url)==SecurityPolicy.route(v.url)) publishRoute(v.url,null)
             }
             override fun onPageCommitVisible(v: WebView,url: String) { commitDocument(v,url) }
             override fun onPageFinished(v: WebView,url: String?) { commitDocument(v,url) }
@@ -144,7 +145,7 @@ class WebViewController(
         }
         w.webChromeClient = object : WebChromeClient() {
             override fun onReceivedTitle(v: WebView, title: String?) {
-                if (!closed && !loading && !failed) publishRoute(v.url, title)
+                if (!closed && !securityBlocked && !loading && !failed) publishRoute(v.url, title)
             }
             override fun onPermissionRequest(request: PermissionRequest) = requestMicrophone(request)
             override fun onPermissionRequestCanceled(request: PermissionRequest) {
@@ -278,6 +279,7 @@ class WebViewController(
         events.notice("Page could not load. Refresh to retry.")
     }
     private fun publishRoute(url: String?, title: String?) {
+        if (closed || securityBlocked || !SecurityPolicy.internal(url)) return
         val route = SecurityPolicy.route(url)
         if (route!=null) committedSafe=route
         if (route != lastRoute) {
@@ -522,14 +524,17 @@ class WebViewController(
         val w = view
         view = null
         if (w != null) {
-            if (!rendererGone) {
-                w.stopLoading()
-                w.setDownloadListener(null)
-                w.webChromeClient = null
-                w.webViewClient = WebViewClient()
+            try {
+                if (!rendererGone) {
+                    runCatching { w.stopLoading() }
+                    runCatching { w.setDownloadListener(null) }
+                    runCatching { w.webChromeClient = null }
+                    runCatching { w.webViewClient = WebViewClient() }
+                }
+            } finally {
+                try { (w.parent as? ViewGroup)?.removeView(w) }
+                finally { w.destroy() }
             }
-            (w.parent as? ViewGroup)?.removeView(w)
-            w.destroy()
         }
     }
 }

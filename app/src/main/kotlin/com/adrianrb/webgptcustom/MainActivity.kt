@@ -217,7 +217,7 @@ class MainActivity : Activity(), TabManager.Ui {
         val slop=ViewConfiguration.get(this).scaledTouchSlop
         title.setOnLongClickListener {
             // Accessibility-triggered long click has no pressed pointer.
-            if (!title.isPressed) rename(tab) else { held=true; title.parent.requestDisallowInterceptTouchEvent(true) }
+            if (!title.isPressed) rename(tab) else { held=true; title.parent?.requestDisallowInterceptTouchEvent(true) }
             true
         }
         title.setOnTouchListener { _,e ->
@@ -235,10 +235,10 @@ class MainActivity : Activity(), TabManager.Ui {
                     } else false
                 }
                 MotionEvent.ACTION_UP -> {
-                    title.parent.requestDisallowInterceptTouchEvent(false)
+                    title.parent?.requestDisallowInterceptTouchEvent(false)
                     if(held) { held=false; title.isPressed=false; rename(tab); true } else false
                 }
-                MotionEvent.ACTION_CANCEL -> { held=false; title.parent.requestDisallowInterceptTouchEvent(false); false }
+                MotionEvent.ACTION_CANCEL -> { held=false; title.parent?.requestDisallowInterceptTouchEvent(false); false }
                 else -> false
             }
         }
@@ -286,6 +286,10 @@ class MainActivity : Activity(), TabManager.Ui {
         if(isFinishing || isDestroyed) return
         lastNotice?.cancel()
         lastNotice=Toast.makeText(this,message,Toast.LENGTH_SHORT).also { it.show() }
+    }
+    override fun dismissConfirmation() {
+        confirmation?.dismiss()
+        confirmation=null
     }
     override fun confirmLoss(proceed: () -> Unit,cancel: () -> Unit) {
         if(isFinishing || isDestroyed) { cancel(); return }

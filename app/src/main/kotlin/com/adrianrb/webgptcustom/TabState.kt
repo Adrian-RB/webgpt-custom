@@ -22,6 +22,16 @@ data class TabState(
         val h = (history.take(cursor + 1) + safe).takeLast(100)
         return copy(title = updatedTitle, history = h, cursor = h.lastIndex)
     }
+    // A redirect into an adjacent history entry must not create duplicate steps.
+    fun redirectAtCursor(url: String,title: String?): TabState {
+        val safe=SecurityPolicy.route(url) ?: return this
+        val h=history.toMutableList()
+        h[cursor]=safe
+        var i=cursor
+        if(i>0 && h[i-1]==safe) { h.removeAt(i); i-- }
+        if(i<h.lastIndex && h[i+1]==safe) h.removeAt(i+1)
+        return copy(history=h,cursor=i,title="ChatGPT").visit(safe,title)
+    }
     fun move(delta: Int): TabState {
         val target = cursor + delta
         return if (target in history.indices) copy(cursor = target, title = "ChatGPT") else this

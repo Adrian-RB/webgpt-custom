@@ -4,6 +4,8 @@ No credentials, no trust-on-first-use approval. Fail if any artifact cannot be v
 """
 import concurrent.futures as cf
 import hashlib
+import http.client
+import time
 import re
 import sys
 import urllib.request
@@ -14,7 +16,8 @@ import xml.etree.ElementTree as ET
 NS = {"g": "https://schema.gradle.org/dependency-verification"}
 BASES = ("https://dl.google.com/dl/android/maven2/",
          "https://repo.maven.apache.org/maven2/",
-         "https://plugins.gradle.org/m2/")
+         "https://plugins.gradle.org/m2/",
+         "https://repo1.maven.org/maven2/")
 HOSTS = {"dl.google.com", "repo.maven.apache.org", "plugins.gradle.org",
          "plugins-artifacts.gradle.org", "repo1.maven.org", "maven.google.com"}
 class SafeRedirect(urllib.request.HTTPRedirectHandler):
@@ -27,21 +30,33 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
 def verify(item):
     group, name, version, artifact, expected = item
     path = "/".join([group.replace(".","/"),name,version,artifact])
-    bases = BASES if group.startswith(("com.android","androidx","com.google.testing.platform")) else (BASES[1],BASES[0],BASES[2])
-    for base in bases:
-        try:
-            with urllib.request.build_opener(SafeRedirect()).open(base+path, timeout=45) as response:
-                digest = hashlib.sha256()
-                while True:
-                    chunk = response.read(1024*1024)
-                    if not chunk: break
-                    digest.update(chunk)
-            if digest.hexdigest() == expected:
-                return True,path
-            return False,path+" (checksum mismatch)"
-        except (OSError, ValueError, urllib.error.URLError):
-            continue
-    return False,path+" (unavailable)"
+    bases = BASES if group.startswith(("com.android","androidx","com.google.testing.platform")) else (BASES[1],BASES[3],BASES[0],BASES[2])
+    # A large artifact may time out or be truncated on a runner. Retry only
+    # transport failures; never treat a genuine digest mismatch as acceptable.
+    for attempt in range(3):
+        for base in bases:
+            try:
+                req=urllib.request.Request(base+path,headers={"Accept-Encoding":"identity","User-Agent":"WebGPT-Custom-dependency-verifier/1"})
+                with urllib.request.build_opener(SafeRedirect()).open(req, timeout=120) as response:
+                    digest=hashlib.sha256()
+                    length=response.headers.get("Content-Length")
+                    received=0
+                    while True:
+                        chunk=response.read(1024*1024)
+                        if not chunk: break
+                        received+=len(chunk)
+                        digest.update(chunk)
+                    if length is not None and received!=int(length):
+                        raise OSError("Incomplete response")
+                if digest.hexdigest()==expected:
+                    return True,path
+                return False,path+" (checksum mismatch)"
+            except urllib.error.HTTPError as exc:
+                if exc.code in (404,410): continue
+            except (OSError, ValueError, http.client.HTTPException, urllib.error.URLError):
+                continue
+        if attempt<2: time.sleep(2**attempt)
+    return False,path+" (unavailable after three attempts)"
 
 def main():
     raw=open(sys.argv[1],"rb").read()

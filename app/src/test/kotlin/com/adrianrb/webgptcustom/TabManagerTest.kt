@@ -28,6 +28,7 @@ class TabManagerTest {
                        val closeAction:()->Unit,val p:Position):BrowserEngine {
         var route=SecurityPolicy.HOME
         var deferred=false
+        var positionAvailable=true
         var busyPage=false
         var unknown=false
         var backgrounded=false
@@ -48,7 +49,7 @@ class TabManagerTest {
         override fun currentRoute()=if(pendingUrl!=null) null else route
         override fun capture(callback:(PageSnapshot?)->Unit){
             log.add("capture")
-            if(deferred)callbacks.add(callback) else callback(PageSnapshot(route,p,if(unknown) WorkState.UNKNOWN else if(busyPage) WorkState.ACTIVE else WorkState.IDLE))
+            if(deferred)callbacks.add(callback) else callback(PageSnapshot(route,if(positionAvailable)p else null,if(unknown) WorkState.UNKNOWN else if(busyPage) WorkState.ACTIVE else WorkState.IDLE))
         }
         override fun restore(route:String,target:PositionTarget,position:Position?,callback:(RestoreOutcome)->Unit){
             log.add("restore");callback(RestoreOutcome.EXACT)
@@ -219,6 +220,24 @@ class TabManagerTest {
         assertNotNull(f.ui.warning)
         f.ui.warning!!.invoke()
         assertEquals("https://chatgpt.com/c/committed",f.store.disk.tabs.first().route)
+    }
+    @Test fun unavailablePositionWithConfirmedIdleDoesNotPrompt() {
+        val f=Fixture()
+        f.e.positionAvailable=false
+        f.m.add()
+        assertEquals(2,f.m.state.tabs.size)
+        assertNull(f.ui.warning)
+        assertEquals(1,f.live)
+    }
+    @Test fun redirectToAdjacentEntryDoesNotAddDuplicateHistoryStep() {
+        val f=Fixture()
+        f.e.navigate("https://chatgpt.com/c/a")
+        f.e.navigate("https://chatgpt.com/c/b")
+        f.e.deferNavigation=true
+        f.m.go(-1)
+        f.e.completeNavigation("https://chatgpt.com/c/b")
+        assertEquals(listOf(SecurityPolicy.HOME,"https://chatgpt.com/c/b"),f.m.state.active.history)
+        assertEquals(1,f.m.state.active.cursor)
     }
     @Test fun warnThenCancelAndRefresh() {
         val f=Fixture();f.e.busyPage=true

@@ -13,6 +13,7 @@ class TabManager(
         fun changed(state: BrowserState, busy: Boolean, available: Boolean)
         fun notice(message: String)
         fun confirmLoss(proceed: () -> Unit, cancel: () -> Unit)
+        fun dismissConfirmation() {}
         fun finish()
     }
     var state = store.read()
@@ -79,6 +80,8 @@ class TabManager(
                     engine = null // adapter already destroyed its view
                     generation++; operation++; backgroundEpoch++; busy = false; confirming = false
                     pendingNavigation = null
+                    backgroundPending = false
+                    ui.dismissConfirmation()
                     notifyUi()
                     ui.notice("Browser view closed. Refresh to reopen.")
                     drainIncoming()
@@ -103,8 +106,8 @@ class TabManager(
         pendingNavigation = null
         confirming = false
         val old = engine
-        engine = null
         old?.close()
+        engine = null
     }
     // Native navigation is speculative until the adapter reports a committed safe route.
     private fun reconcileRoute(tab: TabState,route: String,title: String?): TabState {
@@ -117,8 +120,7 @@ class TabManager(
                 cursor=pending.requested.cursor,title=pending.requested.title)
             if (safe==requested.route) return requested.visit(safe,title)
             // A redirect commits at the requested history slot, not a second phantom entry.
-            val h=requested.history.toMutableList().apply { set(requested.cursor,safe) }
-            return requested.copy(history=h,title="ChatGPT").visit(safe,title)
+            return requested.redirectAtCursor(safe,title)
         }
         return tab.visit(safe,title)
     }
@@ -230,7 +232,10 @@ class TabManager(
             if (!save(next)) { idle(); return }
             if (!correct && e!=null) ui.notice(if (state.active.positions.containsKey(state.active.route))
                 "Using previous saved position" else "Current position unavailable")
-            if (warn && e!=null && (!correct || snapshot?.work!=WorkState.IDLE)) {
+            val workKnownIdle=snapshot?.work==WorkState.IDLE && snapshot.route==next.active.route &&
+                e?.currentRoute()==next.active.route
+            // An unavailable position alone is not evidence of work in progress.
+            if (warn && e!=null && !workKnownIdle) {
                 confirming = true
                 // The captured checkpoint is already durable. If we lost foreground while
                 // capturing, pause now rather than waiting for the confirmation dialog.
@@ -255,7 +260,16 @@ class TabManager(
     private fun switchTo(next: BrowserState) {
         // Persist the selected tab before destroying the old view. Failure leaves it live.
         if (!save(next)) return
-        destroyEngine()
+        try {
+            destroyEngine()
+        } catch (_: Exception) {
+            // A failed disposal must never lead to creation of a second engine.
+            disposed=true
+            ui.dismissConfirmation()
+            ui.notice("Browser could not close safely. Restart the app.")
+            ui.finish()
+            return
+        }
         createEngine()
     }
     fun select(id: String) {
@@ -355,6 +369,7 @@ class TabManager(
     fun dispose() {
         if (disposed) return
         disposed = true
-        destroyEngine()
+        ui.dismissConfirmation()
+        runCatching { destroyEngine() }
     }
 }

@@ -1,0 +1,39 @@
+name: Android CI
+on:
+  push:
+    branches: [master, 'chat/**']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@ed408507eac070d1f99cc633dbcf757c94c7933a
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile, host tests, lint and resolved dependencies
+        run: |
+          bash gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+          bash gradlew --no-daemon :app:dependencies --configuration debugRuntimeClasspath
+      - name: Record development artifact provenance
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          mkdir -p artifacts
+          cp app/build/outputs/apk/debug/app-debug.apk artifacts/webgpt-custom-0.0.1-dev.apk
+          git rev-parse HEAD > artifacts/SOURCE_COMMIT.txt
+          (cd artifacts && sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: webgpt-custom-dev
+          path: artifacts/
+          if-no-files-found: error

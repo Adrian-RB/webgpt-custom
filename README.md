@@ -1,33 +1,9 @@
-# WebGPT
+# WebGPT Custom
 
-**WebGPT** is a lightweight, open-source WebView-based Android app for accessing [ChatGPT](https://chatgpt.com).
+A dedicated lightweight Android client for [ChatGPT](https://chatgpt.com), forked from [qomarhsn/WebGPT](https://github.com/qomarhsn/WebGPT) v2.0.1 (upstream commit ea812a1752431b031de689b98a4176ef7b36a89a). GPL-3.0-or-later; see LICENSE and upstream history. Not affiliated with OpenAI.
 
-It is designed for users who face compatibility issues with the official ChatGPT app or prefer a minimal and fast interface. The project is released under the GNU GPL-3.0.
+v0.0.1 development candidate: multiple tabs, one live Android System WebView, Back/Forward/Refresh/Home, Top/Saved/Bottom, private tab checkpoints, shared login per installation and restricted navigation. Inactive tabs are metadata only; switching reloads the selected conversation. No analytics, extensions, or added runtime libraries. Normal site and WebView storage still applies.
 
----
+Development package com.adrianrb.webgptcustom.dev; release package com.adrianrb.webgptcustom. Android 5.0+ (actual compatibility depends on supported System WebView), SDK 36, Java 17. Manual login; federated login not promised. No unsent draft storage. Switching can interrupt streaming/upload; server-side generation continuity is unverified. Restored history covers known safe GET-like ChatGPT routes, not arbitrary POST/SPA state. Scroll restoration is best effort. HTTPS downloads on supported domains require confirmation; authenticated/blob downloads are not guaranteed; older Android uses app-specific download storage. Keep WebView updated.
 
-## ✨ Features
-
-* Ultra-light WebView wrapper (APK size under 150 KB)
-* Automatic light/dark theme based on the system
-* No analytics, no tracking, no background services
-* External browser used for all non-ChatGPT URLs
-
----
-
-## ⚠️ Limitations
-
-*   Does not support login via Google, Apple, or Microsoft accounts.
-
-## 📥 Installation
-
-1. Download the latest APK from the [Releases page](https://github.com/qomarhsn/WebGPT/releases/latest) (find the `.apk` in the **Assets** section).
-2. Open the downloaded file on your device.
-3. Allow installation from your browser/file manager if prompted.
-4. Launch **WebGPT** and sign in to ChatGPT. 
-
----
-
-## 📜 License
-
-This project is licensed under the GNU General Public License v3.0 or later. See the [LICENSE](LICENSE) file for details.
+Development status and gates: [roadmap](docs/ROADMAP.md), [v0.0.1 design](docs/design/V0.0.1.md), [GeckoView experiment](docs/design/V0.0.2_GECKOVIEW.md). Do not treat the development candidate as a released build. Build and tests are separate validation gates.

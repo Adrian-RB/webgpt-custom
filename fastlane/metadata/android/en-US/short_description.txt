@@ -1,1 +1,1 @@
-Lightweight WebView wrapper for ChatGPT
+Lightweight dedicated ChatGPT browser with suspended tabs.

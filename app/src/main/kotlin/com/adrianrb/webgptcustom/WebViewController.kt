@@ -1,0 +1,406 @@
+package com.adrianrb.webgptcustom
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.DownloadManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebSettings
+import java.io.ByteArrayInputStream
+
+@Suppress("DEPRECATION")
+class WebViewController(
+    private val activity: Activity, private val container: ViewGroup,
+    private val events: BrowserEngine.Events, private val requestCode: () -> Int
+) : BrowserEngine {
+    private val handler = Handler(Looper.getMainLooper())
+    private var view: WebView? = WebView(activity)
+    private var closed = false
+    private var loading = false
+    private var lastRoute: String? = null
+    private var lastTitle: String? = null
+    private var documentEpoch = 0L
+    private var restoreEpoch = 0L
+    private var restoring = false
+    private var restoreCallback: ((Boolean) -> Unit)? = null
+    private var picker: Pair<Int, ValueCallback<Array<Uri>>>? = null
+    private var permission: PermissionRequest? = null
+    private var permissionCode: Int? = null
+    private var permissionEpoch = -1L
+    private var permissionDialog: AlertDialog? = null
+    private var downloadDialog: AlertDialog? = null
+    private var foreground = true
+    private var touchY = 0f
+
+    init {
+        val w = checkNotNull(view)
+        WebView.setWebContentsDebuggingEnabled(false)
+        w.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            allowFileAccessFromFileURLs = false
+            allowUniversalAccessFromFileURLs = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+            setGeolocationEnabled(false)
+            mediaPlaybackRequiresUserGesture = true
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            if (Build.VERSION.SDK_INT >= 26) safeBrowsingEnabled = true
+        }
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(w, false)
+        w.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+                val url = r.url.toString()
+                if (!r.isForMainFrame) return !SecurityPolicy.isHttps(url)
+                return overrideNavigation(url, r.hasGesture())
+            }
+            override fun shouldOverrideUrlLoading(v: WebView, url: String): Boolean =
+                overrideNavigation(url, true)
+            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
+                if (r.isForMainFrame && !SecurityPolicy.internal(r.url.toString())) {
+                    return WebResourceResponse("text/plain","UTF-8",403,"Blocked",emptyMap(),
+                        ByteArrayInputStream("Navigation blocked".toByteArray()))
+                }
+                return null
+            }
+            override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                if (closed) return
+                if (!SecurityPolicy.internal(url)) {
+                    v.stopLoading()
+                    events.notice("Unsafe navigation blocked")
+                    return
+                }
+                documentEpoch++
+                cancelPending()
+                loading = true
+                publishRoute(url, null)
+            }
+            override fun doUpdateVisitedHistory(v: WebView, url: String?, isReload: Boolean) {
+                if (!closed && !loading) publishRoute(url, null)
+            }
+            override fun onPageFinished(v: WebView, url: String?) {
+                if (closed || !SecurityPolicy.internal(url) || !SecurityPolicy.internal(v.url)) return
+                if (v.url != url && (SecurityPolicy.route(url)==null || SecurityPolicy.route(v.url)!=SecurityPolicy.route(url))) return
+                loading = false
+                publishRoute(v.url, v.title)
+            }
+            override fun onReceivedSslError(v: WebView, h: SslErrorHandler, e: SslError) {
+                h.cancel()
+                if (!closed) events.notice("Secure connection failed")
+            }
+            override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
+                disposeView(true)
+                events.rendererLost()
+                return true
+            }
+        }
+        w.webChromeClient = object : WebChromeClient() {
+            override fun onReceivedTitle(v: WebView, title: String?) {
+                if (!closed && !loading) publishRoute(v.url, title)
+            }
+            override fun onPermissionRequest(request: PermissionRequest) = requestMicrophone(request)
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                if (permission === request) cancelPermission(false)
+            }
+            override fun onGeolocationPermissionsShowPrompt(origin: String, callback: android.webkit.GeolocationPermissions.Callback) {
+                callback.invoke(origin, false, false)
+            }
+            override fun onShowFileChooser(v: WebView, callback: ValueCallback<Array<Uri>>,
+                                           params: FileChooserParams): Boolean {
+                if (closed || !SecurityPolicy.chatOrigin(v.url)) return false
+                picker?.second?.onReceiveValue(null)
+                picker = null
+                val code = requestCode()
+                val types = params.acceptTypes.orEmpty().filter { it.matches(Regex("[A-Za-z0-9*.+_-]+/[A-Za-z0-9*.+_-]+")) }
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = if (types.size == 1) types[0] else "*/*"
+                    if (types.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                picker = code to callback
+                return try { activity.startActivityForResult(intent,code); true }
+                catch (_: Exception) { picker = null; callback.onReceiveValue(null); true }
+            }
+        }
+        w.setDownloadListener { url, agent, disposition, mime, _ -> confirmDownload(url,agent,disposition,mime) }
+        w.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) touchY = event.y
+            if (event.actionMasked == MotionEvent.ACTION_MOVE && kotlin.math.abs(event.y-touchY)>8) cancelRestore()
+            false
+        }
+        w.setOnGenericMotionListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_SCROLL) cancelRestore()
+            false
+        }
+        w.setOnKeyListener { _, key, _ ->
+            if (key in listOf(android.view.KeyEvent.KEYCODE_PAGE_UP,android.view.KeyEvent.KEYCODE_PAGE_DOWN,
+                    android.view.KeyEvent.KEYCODE_DPAD_UP,android.view.KeyEvent.KEYCODE_DPAD_DOWN)) cancelRestore()
+            false
+        }
+        check(container.childCount == 0) { "Existing browser view must be destroyed first" }
+        container.addView(w, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT))
+        handler.post { if (!closed) pollTask.run() }
+    }
+    private val pollTask = object : Runnable {
+        override fun run() {
+            if (closed) return
+            val w = view ?: return
+            if (foreground && !loading) publishRoute(w.url,w.title)
+            handler.postDelayed(this,1000)
+        }
+    }
+    private fun overrideNavigation(url: String, gesture: Boolean): Boolean {
+        if (closed) return true
+        if (SecurityPolicy.internal(url)) return false
+        if (gesture && SecurityPolicy.isHttps(url)) {
+            try {
+                activity.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW,Uri.parse(url))
+                    .addCategory(Intent.CATEGORY_BROWSABLE), "Open external link"))
+            } catch (_: Exception) { events.notice("No external browser available") }
+        } else events.notice("External or unsafe navigation blocked")
+        return true
+    }
+    private fun publishRoute(url: String?, title: String?) {
+        val route = SecurityPolicy.route(url)
+        if (route != lastRoute) {
+            if (lastRoute != null) {
+                documentEpoch++
+                cancelPending()
+            }
+            lastRoute = route
+            lastTitle = null
+            if (route != null) events.routeChanged(route,null)
+        }
+        val label = title?.take(120)?.takeIf { it.isNotBlank() }
+        if (route != null && label != null && label != lastTitle) {
+            lastTitle = label
+            events.routeChanged(route,label)
+        }
+    }
+    override fun currentRoute() = SecurityPolicy.route(view?.url)
+    override fun navigate(url: String) {
+        if (closed || !SecurityPolicy.internal(url)) return
+        cancelRestore()
+        loading = true
+        view?.loadUrl(url)
+    }
+    override fun reload() {
+        if (closed || !SecurityPolicy.internal(view?.url)) return
+        cancelRestore()
+        loading = true
+        view?.reload()
+    }
+    override fun capture(callback: (PageSnapshot?) -> Unit) {
+        val w = view
+        val route = currentRoute()
+        if (w == null || route == null || closed) { callback(null); return }
+        if (loading) { callback(PageSnapshot(route,null,picker!=null || permission!=null)); return }
+        val epoch = documentEpoch
+        val wasRestoring = restoring
+        var delivered = false
+        val timeout = Runnable {
+            if (!delivered) { delivered = true; callback(null) }
+        }
+        handler.postDelayed(timeout,750)
+        w.evaluateJavascript(PositionManager.capture(route)) { raw ->
+            if (!delivered) {
+                delivered = true
+                handler.removeCallbacks(timeout)
+                if (closed || epoch != documentEpoch || currentRoute()!=route) callback(null)
+                else {
+                    val o = PositionManager.decode(raw)
+                    if (o?.optString("route") != route) callback(null)
+                    else callback(PageSnapshot(route,if (wasRestoring || restoring) null else PositionManager.parsePosition(o),
+                        o.optBoolean("busy") || picker != null || permission != null))
+                }
+            }
+        }
+    }
+    override fun restore(route: String, target: PositionTarget, position: Position?, callback: (Boolean) -> Unit) {
+        cancelRestore()
+        if (closed || (target == PositionTarget.SAVED && position == null)) { callback(false); return }
+        restoring = true
+        restoreCallback = callback
+        val token = restoreEpoch
+        val start = SystemClock.uptimeMillis()
+        var successes = 0
+        val attempt = object : Runnable {
+            override fun run() {
+                if (closed || token != restoreEpoch) return
+                val elapsed = SystemClock.uptimeMillis()-start
+                if (elapsed >= 10000) { finishRestore(token,false); return }
+                val w = view
+                if (w == null) { finishRestore(token,false); return }
+                if (loading || currentRoute()!=route) { handler.postDelayed(this,200); return }
+                val fallback = position?.anchor == null || elapsed >= 2000
+                w.evaluateJavascript(PositionManager.restore(route,target,position,fallback)) { result ->
+                    if (closed || token != restoreEpoch) return@evaluateJavascript
+                    if (currentRoute()!=route) { finishRestore(token,false); return@evaluateJavascript }
+                    if (result == "true") successes++ else successes = 0
+                    if (successes >= 2 && SystemClock.uptimeMillis()-start >= 1200) finishRestore(token,true)
+                    else handler.postDelayed(this,250)
+                }
+            }
+        }
+        handler.post(attempt)
+        handler.postDelayed({ if (token == restoreEpoch && restoring) finishRestore(token,false) },10500)
+    }
+    private fun finishRestore(token: Long, success: Boolean) {
+        if (token != restoreEpoch || !restoring) return
+        restoreEpoch++
+        restoring = false
+        val cb = restoreCallback
+        restoreCallback = null
+        cb?.invoke(success)
+    }
+    override fun cancelRestore() {
+        restoreEpoch++
+        restoring = false
+        // User/navigation cancellation is intentional, not a restore error.
+        restoreCallback = null
+    }
+    private fun requestMicrophone(request: PermissionRequest) {
+        if (closed || !foreground || !SecurityPolicy.chatOrigin(request.origin.toString()) ||
+            !SecurityPolicy.chatOrigin(view?.url) ||
+            request.origin.host != Uri.parse(view?.url ?: "").host ||
+            !request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))) {
+            request.deny(); return
+        }
+        cancelPermission(true)
+        permission = request
+        permissionEpoch = documentEpoch
+        permissionDialog = AlertDialog.Builder(activity).setTitle("Microphone access")
+            .setMessage("Allow ${request.origin.host} to use the microphone for this request?")
+            .setNegativeButton("Deny") { _,_ -> cancelPermission(true) }
+            .setPositiveButton("Allow") { _,_ ->
+                permissionDialog = null
+                if (!validPermission()) cancelPermission(true)
+                else if (Build.VERSION.SDK_INT >= 23 &&
+                    activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    val code = requestCode()
+                    permissionCode = code
+                    activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),code)
+                } else grantMicrophone()
+            }.setOnCancelListener { cancelPermission(true) }.create()
+        permissionDialog?.show()
+    }
+    private fun validPermission(): Boolean {
+        val p = permission ?: return false
+        return !closed && permissionEpoch==documentEpoch && SecurityPolicy.chatOrigin(view?.url) &&
+            SecurityPolicy.chatOrigin(p.origin.toString()) && p.origin.host==Uri.parse(view?.url ?: "").host
+    }
+    private fun grantMicrophone() {
+        if (!validPermission()) { cancelPermission(true); return }
+        val p = permission
+        permission = null; permissionCode = null
+        p?.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+    }
+    private fun cancelPermission(deny: Boolean) {
+        val p = permission
+        permission = null; permissionCode = null
+        permissionDialog?.dismiss(); permissionDialog = null
+        if (deny) p?.deny()
+    }
+    override fun permissionResult(code: Int, grants: IntArray): Boolean {
+        if (permissionCode != code) return false
+        if (grants.size==1 && grants[0]==PackageManager.PERMISSION_GRANTED) grantMicrophone()
+        else cancelPermission(true)
+        return true
+    }
+    override fun activityResult(code: Int, result: Int, data: Intent?): Boolean {
+        val p = picker ?: return false
+        if (p.first != code) return false
+        picker = null
+        val uris = if (result == Activity.RESULT_OK && SecurityPolicy.chatOrigin(view?.url)) {
+            val clip = data?.clipData
+            val list = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri }
+                else listOfNotNull(data?.data)
+            list.filter { it.scheme == "content" && it.authority != null }.takeIf { it.size == list.size && it.isNotEmpty() }?.toTypedArray()
+        } else null
+        p.second.onReceiveValue(uris)
+        return true
+    }
+    private fun confirmDownload(url: String, agent: String?, disposition: String?, mime: String?) {
+        if (closed || !foreground || !SecurityPolicy.chatOrigin(view?.url) || !SecurityPolicy.download(url)) {
+            events.notice("Unsupported or unsafe download"); return
+        }
+        val filename = SecurityPolicy.safeFilename(URLUtil.guessFileName(url,disposition,mime))
+        val epoch = documentEpoch
+        downloadDialog?.dismiss()
+        downloadDialog = AlertDialog.Builder(activity).setTitle("Download file?")
+            .setMessage(filename + "\n" + Uri.parse(url).host)
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Download") { _,_ ->
+                if (closed || epoch!=documentEpoch || !SecurityPolicy.download(url)) return@setPositiveButton
+                try {
+                    val r = DownloadManager.Request(Uri.parse(url))
+                    if (!agent.isNullOrBlank()) r.addRequestHeader("User-Agent",agent)
+                    if (!mime.isNullOrBlank()) r.setMimeType(mime)
+                    r.setTitle(filename).setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    // No cookies or Authorization forwarded; protected/blob URLs may be unsupported.
+                    if (Build.VERSION.SDK_INT >= 29) r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,filename)
+                    else r.setDestinationInExternalFilesDir(activity,Environment.DIRECTORY_DOWNLOADS,filename)
+                    (activity.getSystemService(Activity.DOWNLOAD_SERVICE) as DownloadManager).enqueue(r)
+                    events.notice("Download queued")
+                } catch (_: Exception) { events.notice("Download could not be queued") }
+            }.create()
+        downloadDialog?.show()
+    }
+    private fun cancelPending() {
+        val p = picker; picker = null
+        runCatching { p?.second?.onReceiveValue(null) }
+        runCatching { cancelPermission(true) }
+        downloadDialog?.dismiss(); downloadDialog = null
+    }
+    override fun foreground() { foreground = true; view?.onResume() }
+    override fun background() { foreground = false; view?.onPause() }
+    override fun close() = disposeView(false)
+    private fun disposeView(rendererGone: Boolean) {
+        if (closed) return
+        closed = true
+        cancelRestore()
+        handler.removeCallbacksAndMessages(null)
+        cancelPending()
+        val w = view
+        view = null
+        if (w != null) {
+            if (!rendererGone) {
+                w.stopLoading()
+                w.setDownloadListener(null)
+                w.webChromeClient = null
+                w.webViewClient = WebViewClient()
+            }
+            (w.parent as? ViewGroup)?.removeView(w)
+            w.destroy()
+        }
+    }
+}

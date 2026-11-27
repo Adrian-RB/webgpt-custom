@@ -2,77 +2,52 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
-
 android {
-    namespace = "com.qomarhsn.webgpt"
+    namespace = "com.adrianrb.webgptcustom"
     compileSdk = 36
-
     defaultConfig {
-        applicationId = "com.qomarhsn.webgpt"
+        applicationId = "com.adrianrb.webgptcustom"
         minSdk = 21
         targetSdk = 36
-        versionCode = 201
-        versionName = "2.0.1"
-
-        vectorDrawables.useSupportLibrary = true
+        versionCode = 1
+        versionName = "0.0.1"
     }
-
-    val keystoreFile = file("release.keystore")
-    val hasKeystore = keystoreFile.exists()
-
+    val keystore = file("release.keystore")
     signingConfigs {
         create("release") {
-            if (hasKeystore) {
-                storeFile = keystoreFile
+            if (keystore.exists()) {
+                storeFile = keystore
                 storePassword = System.getenv("KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("KEY_ALIAS")
                 keyPassword = System.getenv("KEY_PASSWORD")
             }
         }
     }
-
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
-            signingConfig = if (hasKeystore) signingConfigs.getByName("release") else null
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = if (keystore.exists()) signingConfigs.getByName("release") else null
             isDebuggable = false
             isJniDebuggable = false
-            renderscriptOptimLevel = 3
         }
-        
-        create("releaseUnsigned") {
-            initWith(getByName("release"))
-            signingConfig = null
-            applicationIdSuffix = null
-        }
-        
         debug {
-            isMinifyEnabled = false
-            applicationIdSuffix = ".debug"
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
             isDebuggable = true
         }
     }
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
+    kotlinOptions { jvmTarget = "17" }
     buildFeatures {
         buildConfig = false
         viewBinding = false
         dataBinding = false
     }
-
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -80,6 +55,8 @@ android {
         }
     }
 }
-
 dependencies {
+    // Host tests only: no added runtime libraries.
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

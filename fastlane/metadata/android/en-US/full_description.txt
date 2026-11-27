@@ -1,11 +1,1 @@
-WebGPT is a lightweight, open-source Android app that wraps ChatGPT's web interface using a minimal WebView. It's ideal for users with low-end devices or those unable to use the official ChatGPT app due to Play Integrity or compatibility issues.
-
-Features:
-
-• Minimal and fast — just loads ChatGPT in a secure WebView  
-• Only allows chatgpt.com and related login/signup resources inside the app  
-• All external links open in the user's browser  
-• Light/dark mode support based on system theme  
-• No tracking, analytics, or background activity  
-• Very small APK (~150 KB)  
-• Requires minimal permissions: internet access (required), microphone access (optional, for voice input), storage access (for file uploads and downloads)
+WebGPT Custom is an independent open-source Android browser dedicated to ChatGPT, forked from qomarhsn/WebGPT. It uses Android System WebView, stores inactive tabs as local metadata, and provides navigation and conversation position controls. It adds no analytics or extensions. Switching tabs reloads the selected conversation; active generation and uploads may be interrupted. Not affiliated with OpenAI. GPL-3.0-or-later.

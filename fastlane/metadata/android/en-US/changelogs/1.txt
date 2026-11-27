@@ -1,0 +1,1 @@
+Initial WebGPT Custom version: lightweight multi-tab navigation, position checkpoints, security hardening and one live WebView.

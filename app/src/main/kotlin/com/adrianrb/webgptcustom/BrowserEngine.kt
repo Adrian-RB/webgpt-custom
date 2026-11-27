@@ -2,7 +2,8 @@ package com.adrianrb.webgptcustom
 
 import android.content.Intent
 
-data class PageSnapshot(val route: String, val position: Position?, val mayLoseWork: Boolean)
+enum class WorkState { IDLE, ACTIVE, UNKNOWN }
+data class PageSnapshot(val route: String, val position: Position?, val work: WorkState)
 enum class PositionTarget { TOP, SAVED, BOTTOM }
 
 interface BrowserEngine {

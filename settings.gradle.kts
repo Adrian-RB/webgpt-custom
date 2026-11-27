@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "WebGPT"
+rootProject.name = "WebGPT Custom"
 include(":app")

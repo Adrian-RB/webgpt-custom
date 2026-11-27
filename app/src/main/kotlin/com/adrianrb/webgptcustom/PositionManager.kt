@@ -29,20 +29,24 @@ object PositionManager {
         const canonical='https://chatgpt.com'+(location.pathname.replace(/\/$/,'')||'/');
         if(location.protocol!=='https:'||!['chatgpt.com','www.chatgpt.com'].includes(location.hostname)||
            canonical!==expected) return null;
-        const nodes=Array.from(document.querySelectorAll('[data-message-id],[data-testid^="conversation-turn-"]'));
+        const main=document.querySelector('main,[role="main"]');
+        const scope=main||document;
+        const messages=Array.from(scope.querySelectorAll('[data-message-id]'));
+        const nodes=messages.length?messages:Array.from(scope.querySelectorAll('[data-testid^="conversation-turn-"]'));
         if(/\/c\//.test(location.pathname)&&nodes.length===0)return null;
         const root=document.scrollingElement||document.documentElement;
         let sc=null;
         function scrollable(e){return e&&e.clientHeight>0&&e.scrollHeight-e.clientHeight>2&&
             /auto|scroll|overlay/.test(getComputedStyle(e).overflowY);}
         if(nodes.length){for(let e=nodes[nodes.length-1].parentElement;e;e=e.parentElement){
-            if(scrollable(e)){sc=e;break;}
+            if(scrollable(e)&&nodes.every(n=>e.contains(n))){sc=e;break;}
         }}
-        if(!sc){const main=document.querySelector('main');if(main){
+        if(!sc&&main&&!nodes.length){
             const candidates=[main,...main.querySelectorAll('div')].filter(e=>scrollable(e)&&e.clientHeight>100&&e.clientWidth>100);
             candidates.sort((a,b)=>b.clientHeight*b.clientWidth-a.clientHeight*a.clientWidth);sc=candidates[0];
-        }}
+        }
         sc=sc||root;
+        if(nodes.length&&!nodes.every(n=>sc.contains(n)))return null;
         const edge=sc===root?0:sc.getBoundingClientRect().top;
         const max=Math.max(0,sc.scrollHeight-sc.clientHeight);
         function key(n){let k=n.getAttribute('data-message-id')||n.getAttribute('data-testid')||'';
@@ -53,11 +57,12 @@ object PositionManager {
         ${prelude(route)}
         const visible=nodes.find(n=>{let r=n.getBoundingClientRect();return r.bottom>edge+1&&r.top<edge+sc.clientHeight&&key(n);});
         const composer=document.querySelector('#prompt-textarea,[data-testid="prompt-textarea"]');
-        const draft=!!(composer&&((composer.value||'').length||composer.querySelector('p:not(:empty),img,span:not(:empty)')));
+        const draft=!!(composer&&((composer.value||'').length||composer.querySelector('p:not(:empty),img,span:not(:empty)')||
+            (composer.isContentEditable&&Array.from(composer.childNodes).some(n=>n.nodeType===3&&n.length>0))));
         const busy=!!document.querySelector('[data-testid="stop-button"],[data-testid*="upload-progress"],[aria-label="Stop generating"]');
         return {route:expected,anchor:visible?key(visible):null,offset:visible?visible.getBoundingClientRect().top-edge:0,
           x:Math.max(0,sc.scrollLeft),y:Math.max(0,sc.scrollTop),fraction:max?Math.max(0,Math.min(1,sc.scrollTop/max)):0,
-          busy:!!(draft||busy)};
+          work:(draft||busy)?'ACTIVE':(composer?'IDLE':'UNKNOWN')};
         }catch(e){return null;}})()
     """.trimIndent()
     fun restore(route: String,target: PositionTarget,p: Position?,allowFallback: Boolean): String = """
@@ -76,8 +81,11 @@ object PositionManager {
           else if(y<=max){dest=y;}else{dest=fraction*max;}
           if(!n&&y>0&&max===0)return false;
         }
-        sc.scrollLeft=Math.max(0,x);sc.scrollTop=Math.max(0,Math.min(max,dest));
-        return true;
+        dest=Math.max(0,Math.min(max,dest));
+        sc.scrollLeft=Math.max(0,x);sc.scrollTop=dest;
+        const actual=sc.scrollTop;
+        return {ok:Math.abs(actual-dest)<=3,max:max,actual:actual,dest:dest,
+          count:nodes.length,anchorFound:!!(anchor&&nodes.some(n=>key(n)===anchor))};
         }catch(e){return false;}})()
     """.trimIndent()
 }

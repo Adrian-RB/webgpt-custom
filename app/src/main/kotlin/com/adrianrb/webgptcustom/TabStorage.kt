@@ -12,33 +12,53 @@ interface StateStore {
 }
 
 class TabStorage(context: Context) : StateStore {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "tabs-v1.json"))
+    private val directory = context.noBackupFilesDir
+    private val base = File(directory,"tabs-v1.json")
+    private val file = AtomicFile(base)
+    private val recovery = AtomicFile(File(directory,"tabs-v1-last-good.json"))
+    private var writeBlocked = false
     var recoveryNotice = false
         private set
     override fun read(): BrowserState {
-        return try {
-            decode(JSONObject(String(file.readFully(), Charsets.UTF_8)))
-        } catch (_: java.io.FileNotFoundException) {
-            BrowserState.fresh()
-        } catch (_: Exception) {
-            recoveryNotice = true
-            BrowserState.fresh()
+        val raw = try { file.readFully() } catch (_: java.io.FileNotFoundException) { null }
+            catch (_: Exception) { recoveryNotice = true; writeBlocked = true; null }
+        if (raw != null) {
+            try { return decode(JSONObject(String(raw,Charsets.UTF_8))) } catch (_: Exception) {
+                recoveryNotice = true
+                // Never replace unreadable metadata until a private copy is durable.
+                val quarantine = AtomicFile(File(directory,"tabs-v1-corrupt-"+System.currentTimeMillis()+".json"))
+                if (!writeBytes(quarantine,raw)) writeBlocked = true
+            }
         }
+        return try {
+            val restored = decode(JSONObject(String(recovery.readFully(),Charsets.UTF_8)))
+            recoveryNotice = true
+            restored
+        } catch (_: Exception) { BrowserState.fresh() }
     }
     override fun write(state: BrowserState): Boolean {
-        val stream = try { file.startWrite() } catch (_: Exception) { return false }
+        if (writeBlocked) return false
         val bytes = try { encode(state).toString().toByteArray(Charsets.UTF_8) }
-        catch (_: Exception) { file.failWrite(stream); return false }
+        catch (_: Exception) { return false }
+        // Keep a separate last-known-good copy before replacing the primary.
+        val previous = try { file.readFully().takeIf {
+            runCatching { decode(JSONObject(String(it,Charsets.UTF_8))) }.isSuccess
+        } } catch (_: Exception) { null }
+        if (previous != null && !writeBytes(recovery,previous)) return false
+        return writeBytes(file,bytes)
+    }
+    private fun writeBytes(target: AtomicFile,bytes: ByteArray): Boolean {
+        val stream = try { target.startWrite() } catch (_: Exception) { return false }
         try {
             stream.write(bytes)
             stream.fd.sync()
-            file.finishWrite(stream)
+            target.finishWrite(stream)
         } catch (_: Exception) {
-            file.failWrite(stream)
+            target.failWrite(stream)
             return false
         }
         // AtomicFile.finishWrite can log an I/O failure instead of throwing.
-        return try { file.readFully().contentEquals(bytes) } catch (_: Exception) { false }
+        return try { target.readFully().contentEquals(bytes) } catch (_: Exception) { false }
     }
     companion object {
         fun encode(state: BrowserState): JSONObject {

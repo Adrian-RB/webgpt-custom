@@ -27,8 +27,9 @@ jobs:
           git merge-base --is-ancestor "$GITHUB_SHA" origin/master
           version=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)
           test "$GITHUB_REF_NAME" = "v$version"
-          bash gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug
-          bash gradlew --no-daemon :app:dependencies --configuration releaseRuntimeClasspath
+          test -s gradle/verification-metadata.xml
+          bash gradlew --no-daemon --dependency-verification strict :app:testDebugUnitTest :app:lintDebug
+          bash gradlew --no-daemon --dependency-verification strict :app:dependencies --configuration releaseRuntimeClasspath
       - name: Sign release
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -41,7 +42,7 @@ jobs:
           umask 077
           trap 'rm -f app/release.keystore' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/release.keystore
-          bash gradlew --no-daemon :app:assembleRelease
+          bash gradlew --no-daemon --dependency-verification strict :app:assembleRelease
       - name: Verify APK and record provenance
         run: |
           set -euo pipefail

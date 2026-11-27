@@ -20,6 +20,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Validate dependency verification metadata when present
+        run: |
+          if test -f gradle/verification-metadata.xml; then
+            bash gradlew --no-daemon --dependency-verification strict :app:dependencies --configuration debugRuntimeClasspath
+          else
+            echo "::warning::Dependency verification metadata awaits reviewed bootstrap; release is blocked"
+          fi
+      - name: Synthetic position script fixtures
+        run: node scripts/test-position-manager.cjs
       - name: Compile, host tests, lint and resolved dependencies
         run: |
           bash gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug

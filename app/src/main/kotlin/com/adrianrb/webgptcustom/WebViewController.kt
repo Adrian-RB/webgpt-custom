@@ -3,13 +3,11 @@ package com.adrianrb.webgptcustom
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.DownloadManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -38,6 +36,9 @@ class WebViewController(
     private var view: WebView? = WebView(activity)
     private var closed = false
     private var loading = false
+    private var awaitingStart = false
+    private var lastStarted: String? = null
+    private var downloadPicker: Pair<Int,DownloadSpec>? = null
     private var lastRoute: String? = null
     private var lastTitle: String? = null
     private var documentEpoch = 0L
@@ -100,13 +101,16 @@ class WebViewController(
                 documentEpoch++
                 cancelPending()
                 loading = true
-                publishRoute(url, null)
+                awaitingStart = false
+                lastStarted = url
+                // Do not record a provisional navigation as a committed route.
             }
             override fun doUpdateVisitedHistory(v: WebView, url: String?, isReload: Boolean) {
                 if (!closed && !loading) publishRoute(url, null)
             }
             override fun onPageFinished(v: WebView, url: String?) {
-                if (closed || !SecurityPolicy.internal(url) || !SecurityPolicy.internal(v.url)) return
+                if (closed || awaitingStart || !SecurityPolicy.internal(url) || !SecurityPolicy.internal(v.url)) return
+                if (lastStarted!=null && lastStarted!=url && SecurityPolicy.route(lastStarted)!=SecurityPolicy.route(url)) return
                 if (v.url != url && (SecurityPolicy.route(url)==null || SecurityPolicy.route(v.url)!=SecurityPolicy.route(url))) return
                 loading = false
                 publishRoute(v.url, v.title)
@@ -134,7 +138,8 @@ class WebViewController(
             }
             override fun onShowFileChooser(v: WebView, callback: ValueCallback<Array<Uri>>,
                                            params: FileChooserParams): Boolean {
-                if (closed || !SecurityPolicy.chatOrigin(v.url)) return false
+                if (closed || !SecurityPolicy.chatOrigin(v.url) ||
+                    params.mode !in listOf(FileChooserParams.MODE_OPEN,FileChooserParams.MODE_OPEN_MULTIPLE)) return false
                 picker?.second?.onReceiveValue(null)
                 picker = null
                 val code = requestCode()
@@ -206,24 +211,28 @@ class WebViewController(
             events.routeChanged(route,label)
         }
     }
-    override fun currentRoute() = SecurityPolicy.route(view?.url)
+    override fun currentRoute() = if (loading || awaitingStart) null else SecurityPolicy.route(view?.url)
     override fun navigate(url: String) {
         if (closed || !SecurityPolicy.internal(url)) return
         cancelRestore()
         loading = true
+        awaitingStart = true
+        lastStarted = null
         view?.loadUrl(url)
     }
     override fun reload() {
         if (closed || !SecurityPolicy.internal(view?.url)) return
         cancelRestore()
         loading = true
+        awaitingStart = true
+        lastStarted = null
         view?.reload()
     }
     override fun capture(callback: (PageSnapshot?) -> Unit) {
         val w = view
         val route = currentRoute()
         if (w == null || route == null || closed) { callback(null); return }
-        if (loading) { callback(PageSnapshot(route,null,picker!=null || permission!=null)); return }
+        if (loading) { callback(PageSnapshot(route,null,if (picker!=null || permission!=null || downloadPicker!=null) WorkState.ACTIVE else WorkState.UNKNOWN)); return }
         val epoch = documentEpoch
         val wasRestoring = restoring
         var delivered = false
@@ -252,7 +261,8 @@ class WebViewController(
         restoreCallback = callback
         val token = restoreEpoch
         val start = SystemClock.uptimeMillis()
-        var successes = 0
+        var stableSince = -1L
+        var previous: String? = null
         val attempt = object : Runnable {
             override fun run() {
                 if (closed || token != restoreEpoch) return
@@ -261,12 +271,19 @@ class WebViewController(
                 val w = view
                 if (w == null) { finishRestore(token,false); return }
                 if (loading || currentRoute()!=route) { handler.postDelayed(this,200); return }
-                val fallback = position?.anchor == null || elapsed >= 2000
+                val fallback = position?.anchor == null || elapsed >= 5000
                 w.evaluateJavascript(PositionManager.restore(route,target,position,fallback)) { result ->
                     if (closed || token != restoreEpoch) return@evaluateJavascript
                     if (currentRoute()!=route) { finishRestore(token,false); return@evaluateJavascript }
-                    if (result == "true") successes++ else successes = 0
-                    if (successes >= 2 && SystemClock.uptimeMillis()-start >= 1200) finishRestore(token,true)
+                    val info=PositionManager.decode(result)
+                    val ok=info?.optBoolean("ok")==true && info.optDouble("actual").isFinite() &&
+                        info.optDouble("dest").isFinite() && kotlin.math.abs(info.optDouble("actual")-info.optDouble("dest"))<=3
+                    val now=SystemClock.uptimeMillis()
+                    val signature=if(ok) listOf(info!!.optDouble("max").toInt(),
+                        info.optDouble("dest").toInt(),info.optInt("count"),info.optBoolean("anchorFound")).joinToString(":") else null
+                    if(signature==null || signature!=previous) stableSince=if(ok) now else -1L
+                    previous=signature
+                    if(ok && stableSince>=0 && now-stableSince>=1200) finishRestore(token,true)
                     else handler.postDelayed(this,250)
                 }
             }
@@ -336,7 +353,19 @@ class WebViewController(
         else cancelPermission(true)
         return true
     }
+    private fun hasGrant(uri: Uri, flag: Int): Boolean =
+        uri.scheme=="content" && uri.authority!=null && activity.checkUriPermission(uri,
+            android.os.Process.myPid(),android.os.Process.myUid(),flag)==PackageManager.PERMISSION_GRANTED
     override fun activityResult(code: Int, result: Int, data: Intent?): Boolean {
+        val destination=downloadPicker
+        if(destination?.first==code) {
+            downloadPicker=null
+            val uri=data?.data
+            if(result==Activity.RESULT_OK && uri!=null && hasGrant(uri,Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) {
+                SecureDownload.start(activity.applicationContext,destination.second,uri)
+            } else if(result==Activity.RESULT_OK) events.notice("Download destination access denied")
+            return true
+        }
         val p = picker ?: return false
         if (p.first != code) return false
         picker = null
@@ -344,7 +373,7 @@ class WebViewController(
             val clip = data?.clipData
             val list = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri }
                 else listOfNotNull(data?.data)
-            list.filter { it.scheme == "content" && it.authority != null }.takeIf { it.size == list.size && it.isNotEmpty() }?.toTypedArray()
+            list.filter { hasGrant(it,Intent.FLAG_GRANT_READ_URI_PERMISSION) }.takeIf { it.size == list.size && it.isNotEmpty() }?.toTypedArray()
         } else null
         p.second.onReceiveValue(uris)
         return true
@@ -362,20 +391,22 @@ class WebViewController(
             .setPositiveButton("Download") { _,_ ->
                 if (closed || epoch!=documentEpoch || !SecurityPolicy.download(url)) return@setPositiveButton
                 try {
-                    val r = DownloadManager.Request(Uri.parse(url))
-                    if (!agent.isNullOrBlank()) r.addRequestHeader("User-Agent",agent)
-                    if (!mime.isNullOrBlank()) r.setMimeType(mime)
-                    r.setTitle(filename).setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    // No cookies or Authorization forwarded; protected/blob URLs may be unsupported.
-                    if (Build.VERSION.SDK_INT >= 29) r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,filename)
-                    else r.setDestinationInExternalFilesDir(activity,Environment.DIRECTORY_DOWNLOADS,filename)
-                    (activity.getSystemService(Activity.DOWNLOAD_SERVICE) as DownloadManager).enqueue(r)
-                    events.notice("Download queued")
-                } catch (_: Exception) { events.notice("Download could not be queued") }
+                    val code=requestCode()
+                    val spec=DownloadSpec(url,filename,mime)
+                    downloadPicker=code to spec
+                    val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type=mime?.takeIf { it.matches(Regex("[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+")) } ?: "application/octet-stream"
+                        putExtra(Intent.EXTRA_TITLE,filename)
+                        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    }
+                    activity.startActivityForResult(intent,code)
+                } catch (_: Exception) { downloadPicker=null; events.notice("Download destination unavailable") }
             }.create()
         downloadDialog?.show()
     }
     private fun cancelPending() {
+        downloadPicker=null
         val p = picker; picker = null
         runCatching { p?.second?.onReceiveValue(null) }
         runCatching { cancelPermission(true) }

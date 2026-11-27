@@ -53,8 +53,8 @@ class MainActivity : Activity(), TabManager.Ui {
             WebViewController(this,host,events,{ ++requestSequence })
         },this)
         manager.start()
-        if (storage.recoveryNotice) notice("Saved tab state was unreadable; opened a new tab")
-        handleIncoming(intent)
+        if (storage.recoveryNotice) notice("Saved tab state recovery was needed; original data preserved where possible")
+        if (savedInstanceState==null) handleIncoming(intent)
     }
     private fun dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
     private fun button(text: String, description: String, action: () -> Unit): Button =
@@ -88,6 +88,19 @@ class MainActivity : Activity(), TabManager.Ui {
         tabScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled=false; isFillViewport=false }
         tabRow = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
         tabScroll.addView(tabRow,ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.MATCH_PARENT))
+        // Scroll the strip while a local tab drag hovers near either edge.
+        tabScroll.setOnDragListener { _,event ->
+            when(event.action) {
+                DragEvent.ACTION_DRAG_STARTED -> event.localState is String
+                DragEvent.ACTION_DRAG_LOCATION -> {
+                    val edge=dp(36)
+                    if(event.x<edge) tabScroll.scrollBy(-dp(16),0)
+                    else if(event.x>tabScroll.width-edge) tabScroll.scrollBy(dp(16),0)
+                    true
+                }
+                else -> true
+            }
+        }
         strip.addView(tabScroll,LinearLayout.LayoutParams(0,dp(48),1f))
         plus = button("+","New tab") { manager.add() }
         strip.addView(plus,LinearLayout.LayoutParams(dp(48),dp(48)))
@@ -150,6 +163,12 @@ class MainActivity : Activity(), TabManager.Ui {
                     val from=event.localState as? String
                     when(event.action) {
                         DragEvent.ACTION_DRAG_STARTED -> from!=null
+                        DragEvent.ACTION_DRAG_LOCATION -> {
+                            val x = row.left + event.x - tabScroll.scrollX
+                            if(x<dp(36)) tabScroll.scrollBy(-dp(16),0)
+                            else if(x>tabScroll.width-dp(36)) tabScroll.scrollBy(dp(16),0)
+                            true
+                        }
                         DragEvent.ACTION_DROP -> { if(from!=null) manager.reorder(from,tab.id); true }
                         else -> true
                     }
@@ -222,7 +241,7 @@ class MainActivity : Activity(), TabManager.Ui {
     private fun handleIncoming(intent: Intent?) {
         val url=intent?.dataString ?: return
         val route=SecurityPolicy.route(url)
-        if(route!=null && route!=manager.state.active.route) manager.add(route)
+        if(route!=null) manager.incoming(route)
         else if(route==null) notice("External or unsupported launch link blocked")
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handleIncoming(intent) }

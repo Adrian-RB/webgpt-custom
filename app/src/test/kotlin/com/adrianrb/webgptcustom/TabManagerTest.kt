@@ -29,6 +29,7 @@ class TabManagerTest {
         var route=SecurityPolicy.HOME
         var deferred=false
         var busyPage=false
+        var unknown=false
         var backgrounded=false
         val callbacks=mutableListOf<(PageSnapshot?)->Unit>()
         override fun navigate(url:String){route=url;events.routeChanged(url,null)}
@@ -36,7 +37,7 @@ class TabManagerTest {
         override fun currentRoute()=route
         override fun capture(callback:(PageSnapshot?)->Unit){
             log.add("capture")
-            if(deferred)callbacks.add(callback) else callback(PageSnapshot(route,p,busyPage))
+            if(deferred)callbacks.add(callback) else callback(PageSnapshot(route,p,if(unknown) WorkState.UNKNOWN else if(busyPage) WorkState.ACTIVE else WorkState.IDLE))
         }
         override fun restore(route:String,target:PositionTarget,position:Position?,callback:(Boolean)->Unit){
             log.add("restore");callback(true)
@@ -91,21 +92,51 @@ class TabManagerTest {
         assertEquals("https://chatgpt.com/c/first",reopened.state.active.route)
         assertEquals(1,f.live)
     }
-    @Test fun staleBackgroundAndRouteCallbacksIgnored() {
+    @Test fun overlappingBackgroundAndIncomingAreSerialized() {
         val f=Fixture();val old=f.e
         old.deferred=true
         f.m.onBackground()
         f.m.onForeground()
-        f.m.add()
+        f.m.incoming("https://chatgpt.com/c/new")
+        assertEquals(1,old.callbacks.size)
+        old.callbacks[0](PageSnapshot(old.route,p,WorkState.IDLE))
         assertEquals(2,old.callbacks.size)
-        old.callbacks[1](PageSnapshot(old.route,p,false))
+        old.callbacks[1](PageSnapshot(old.route,p,WorkState.IDLE))
         val selected=f.m.state.activeId
-        old.callbacks[0](PageSnapshot(old.route,p.copy(y=999.0),false))
+        old.callbacks[0](PageSnapshot(old.route,p.copy(y=999.0),WorkState.IDLE))
         old.events.routeChanged("https://chatgpt.com/c/stale","stale")
         assertEquals(selected,f.m.state.activeId)
-        assertEquals(SecurityPolicy.HOME,f.m.state.active.route)
+        assertEquals("https://chatgpt.com/c/new",f.m.state.active.route)
         assertEquals(p,f.m.state.tabs.first().positions[SecurityPolicy.HOME])
         assertEquals(1,f.live)
+    }
+    @Test fun routeWithoutHistoryCallbackIsReconciledBeforeDestroy() {
+        val f=Fixture()
+        val route="https://chatgpt.com/c/late"
+        f.e.route=route
+        f.m.add()
+        val old=f.store.disk.tabs.first()
+        assertEquals(route,old.route)
+        assertEquals(p,old.positions[route])
+    }
+    @Test fun unknownWorkRequiresConsent() {
+        val f=Fixture();f.e.unknown=true
+        f.m.add()
+        assertEquals(1,f.live)
+        assertNotNull(f.ui.warning)
+        f.ui.warning!!.invoke()
+        assertEquals(2,f.m.state.tabs.size)
+        assertEquals(1,f.live)
+    }
+    @Test fun backgroundDuringPendingSwitchUsesNewEngine() {
+        val f=Fixture();val old=f.e
+        old.deferred=true
+        f.m.add()
+        f.m.onBackground()
+        old.callbacks.single()(PageSnapshot(old.route,p,WorkState.IDLE))
+        assertEquals(1,f.live)
+        assertTrue(f.e.backgrounded)
+        assertEquals(p,f.store.disk.active.positions[SecurityPolicy.HOME])
     }
     @Test fun warnThenCancelAndRefresh() {
         val f=Fixture();f.e.busyPage=true

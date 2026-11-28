@@ -31,8 +31,9 @@ function makeEnvironment({href='https://chatgpt.com/',projects=[],chats=[],mainC
   const crumbAnchors=breadcrumbs.map(p=>anchor('https://chatgpt.com/g/'+p.id+'/project',p.name,'main'));
   const navAnchors=[...projectAnchors,...chatAnchors,...standaloneAnchors,...gptAnchors];
   const navNewChat=Object.assign(attrs(),{textContent:'New chat',getAttribute(k){return k==='aria-label'?'New chat':null},closest(){return nav}});
-  const projectComposer=Object.assign(attrs(),{textContent:'New chat',getAttribute(k){return k==='aria-label'?'New chat':null},closest(){return main}});
-  allButtons.push(navNewChat,projectComposer);
+  const navSearch=Object.assign(attrs(),{textContent:'Search',getAttribute(k){return k==='aria-label'?'Search':null},closest(){return nav}});
+  const projectComposer=Object.assign(attrs(),{textContent:'New chat',getAttribute(k){return k==='aria-label'?'New chat':null},closest(){return null}});
+  allButtons.push(navNewChat,navSearch,projectComposer);
   const dialog=search?Object.assign(attrs(),{matches(){return true},querySelector(){return standaloneAnchors[0]||null}}):null;
   let style=null;
   const document={
@@ -52,16 +53,18 @@ function makeEnvironment({href='https://chatgpt.com/',projects=[],chats=[],mainC
       if(selector==='[data-wg-hidden-surface]')return [...allRows,...allButtons].filter(x=>x.attrs['data-wg-hidden-surface']);
       if(selector.startsWith('main h1'))return headings.map(textContent=>({textContent}));
       if(selector.startsWith('header a[href]'))return crumbAnchors;
-      if(selector.startsWith('[data-testid*="search-dialog"]'))return dialog?[dialog]:[];
+      if(selector.startsWith('[data-testid*="search"]'))return dialog?[dialog]:[];
       if(selector.startsWith('button[aria-label]'))return allButtons;
       return [];
     }
   };
   const url=new URL(href);
   const location={href,hostname:url.hostname,pathname:url.pathname,origin:url.origin,search:url.search,hash:url.hash};
-  const context={document,location,URL};
+  class FakeMutationObserver{constructor(callback){this.callback=callback;this.active=false}observe(){this.active=true}disconnect(){this.active=false}}
+  const window={};
+  const context={document,location,URL,window,MutationObserver:FakeMutationObserver};
   const result=vm.runInNewContext(inspect,context);
-  return {result,document,navAnchors,projectAnchors,chatAnchors,standaloneAnchors,gptAnchors,crumbAnchors,navNewChat,projectComposer,style,rows:allRows,buttons:allButtons};
+  return {result,document,context,navAnchors,projectAnchors,chatAnchors,standaloneAnchors,gptAnchors,crumbAnchors,navNewChat,navSearch,projectComposer,dialog,style,rows:allRows,buttons:allButtons};
 }
 
 {
@@ -72,7 +75,7 @@ function makeEnvironment({href='https://chatgpt.com/',projects=[],chats=[],mainC
     gpts:[{id:'g-custom',name:'TCG Custom GPT'}]
   });
   assert.equal(e.result.home,true);
-  assert.deepEqual(e.result.projects.map(p=>p.name),['TCG Card App','WebGPT Custom']);
+  assert.deepEqual(Array.from(e.result.projects,p=>p.name),['TCG Card App','WebGPT Custom']);
   assert.equal(e.projectAnchors[0].attrs['data-wg-project-allowed'],'1');
   assert.equal(e.chatAnchors[0].attrs['data-wg-project-allowed'],'1');
   assert.equal(e.projectAnchors[1].attrs['data-wg-project-allowed'],undefined);
@@ -80,6 +83,7 @@ function makeEnvironment({href='https://chatgpt.com/',projects=[],chats=[],mainC
   assert.equal(e.standaloneAnchors[0].attrs['data-wg-hidden-surface'],'1');
   assert.equal(e.gptAnchors[0].attrs['data-wg-hidden-surface'],'1');
   assert.equal(e.navNewChat.attrs['data-wg-hidden-surface'],'1');
+  assert.equal(e.navSearch.attrs['data-wg-hidden-surface'],'1');
   assert.equal(e.projectComposer.attrs['data-wg-hidden-surface'],undefined);
   assert.equal(e.document.documentElement.attrs['data-wg-project-home'],'1');
   assert.equal(e.document.documentElement.attrs['data-wg-main-blocked'],undefined);
@@ -87,6 +91,10 @@ function makeEnvironment({href='https://chatgpt.com/',projects=[],chats=[],mainC
   let prevented=false,stopped=false;
   e.document.clickGuard({target:{closest(){return e.standaloneAnchors[0]}},preventDefault(){prevented=true},stopImmediatePropagation(){stopped=true}});
   assert.equal(prevented,true);assert.equal(stopped,true);
+  e.document.readyState='loading';
+  assert.equal(vm.runInNewContext(inspect,e.context).ready,false);
+  e.document.readyState='complete';
+  assert.equal(vm.runInNewContext(inspect,e.context).ready,true);
 }
 
 {
@@ -163,5 +171,11 @@ for(const href of ['https://chatgpt.com/c/standalone','https://chatgpt.com/g/g-c
     search:true
   });
   assert.equal(e.result.home,true);
+  assert.equal(e.dialog.attrs['data-wg-hidden-surface'],'1');
+}
+{
+  const e=makeEnvironment({href:'https://chatgpt.com/g/g-p-tcg/project?search=all',projects:[{id:'g-p-tcg',name:'TCG Card App'}],headings:['TCG Card App']});
+  assert.equal(e.result.projectVerified,false);
+  assert.equal(e.document.documentElement.attrs['data-wg-main-blocked'],'1');
 }
 console.log('Project filter synthetic DOM fixtures passed');

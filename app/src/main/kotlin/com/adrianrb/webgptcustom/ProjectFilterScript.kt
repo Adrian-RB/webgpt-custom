@@ -21,7 +21,7 @@ object ProjectFilterScript {
           const routeOf=url=>{
             try{
               const u=new URL(url,location.href);
-              if(u.protocol!=='https:'||!allowedHost(u.hostname)||u.port||u.username||u.password)return null;
+              if(u.protocol!=='https:'||!allowedHost(u.hostname)||u.port||u.username||u.password||u.search||u.hash)return null;
               const p=u.pathname.replace(/\/$/,'')||'/';
               return /^\/(?:c\/[A-Za-z0-9_-]{1,200}|g\/[A-Za-z0-9_-]{1,200}(?:\/c\/[A-Za-z0-9_-]{1,200}|\/project)?|share\/[A-Za-z0-9_-]{1,200})$/.test(p)
                 ?'https://chatgpt.com'+p:null;
@@ -39,6 +39,7 @@ object ProjectFilterScript {
             if(m)return {kind:'plainChat',chatId:m[1]};
             return null;
           };
+          const activeRoute=routeOf(location.href);
           const nameOf=anchor=>{
             const selectors=['[data-testid="project-name"]','[data-testid="project-title"]','span[dir="auto"]','span.truncate','div.truncate'];
             const values=[];
@@ -71,17 +72,17 @@ object ProjectFilterScript {
             if(previous&&norm(previous.name)!==norm(name)){
               byId.delete(p.id);conflicts.add(p.id);
             }else if(!conflicts.has(p.id)){
-              byId.set(p.id,{id:p.id,name:name,route:p.route});
+              byId.set(p.id,{id:p.id,name:name,route:p.route,node:a});
             }
           }
-          const activeRoute=routeOf(location.href);
           const active=projectOf(activeRoute);
           let activeProjectId=active&&active.id||'';
           let activeName='';
           let projectVerified=false;
           let membershipVerified=false;
           if(active&&active.kind==='root'){
-            const headings=Array.from(document.querySelectorAll('main h1,[role="main"] h1,header h1,[role="heading"][aria-level="1"]'))
+            const headingNodes=Array.from(document.querySelectorAll('main h1,[role="main"] h1,header h1,[role="heading"][aria-level="1"]'));
+            const headings=headingNodes
               .map(x=>(x.textContent||'').trim()).filter(x=>x&&x.length<=120&&!/[\r\n]/.test(x));
             const headingNames=Array.from(new Set(headings.map(norm)));
             const sidebar=byId.get(active.id);
@@ -92,11 +93,11 @@ object ProjectFilterScript {
               membershipVerified=projectVerified;
             }
           }else if(active&&(active.kind==='chat'||active.kind==='plainChat')){
-            const breadcrumbs=Array.from(document.querySelectorAll('header a[href],main a[href],[role="main"] a[href]'))
-              .filter(a=>{const p=projectOf(routeOf(a.href));return p&&p.kind==='root'&&(active.kind==='plainChat'||p.id===active.id);})
-              .map(a=>nameOf(a)).filter(Boolean);
+            const breadcrumbAnchors=Array.from(document.querySelectorAll('header a[href]'))
+              .filter(a=>{const p=projectOf(routeOf(a.href));return p&&p.kind==='root'&&(active.kind==='plainChat'||p.id===active.id);});
+            const breadcrumbs=breadcrumbAnchors.map(a=>nameOf(a)).filter(Boolean);
             const names=Array.from(new Set(breadcrumbs.map(norm)));
-            const breadcrumbIds=Array.from(new Set(Array.from(document.querySelectorAll('header a[href],main a[href],[role="main"] a[href]'))
+            const breadcrumbIds=Array.from(new Set(Array.from(document.querySelectorAll('header a[href]'))
               .map(a=>projectOf(routeOf(a.href))).filter(p=>p&&p.kind==='root').map(p=>p.id)));
             if(names.length===1&&breadcrumbIds.length===1){
               activeProjectId=breadcrumbIds[0];
@@ -144,8 +145,8 @@ object ProjectFilterScript {
             },true);
           }
           // Any unsupported history/search surface containing chat links is hidden as a whole.
-          for(const surface of document.querySelectorAll('[data-testid*="search-dialog"],[data-testid*="search-modal"],[role="dialog"]')){
-            const search=surface.matches('[data-testid*="search-dialog"],[data-testid*="search-modal"]');
+          for(const surface of document.querySelectorAll('[data-testid*="search"],[role="dialog"]')){
+            const search=surface.matches('[data-testid*="search"]');
             const hasChats=!!surface.querySelector('a[href*="/c/"],a[href*="/share/"],a[href*="/g/"]');
             if(search||surface.getAttribute('role')==='dialog'||hasChats)surface.setAttribute('data-wg-hidden-surface','1');
           }
@@ -153,12 +154,12 @@ object ProjectFilterScript {
           for(const button of document.querySelectorAll('button[aria-label],button[title],button[data-testid]')){
             const inNavigation=!!button.closest('nav,aside,[role="navigation"]');
             const label=norm([button.getAttribute('aria-label'),button.getAttribute('title'),button.getAttribute('data-testid'),button.textContent].filter(Boolean).join(' '));
-            if(inNavigation&&/new chat|new conversation|create chat/.test(label))button.setAttribute('data-wg-hidden-surface','1');
+            if(inNavigation&&/new chat|new conversation|create chat|search/.test(label))button.setAttribute('data-wg-hidden-surface','1');
           }
           const styleId='webgpt-project-filter';
           let style=document.getElementById(styleId);
           if(!style){style=document.createElement('style');style.id=styleId;document.head.appendChild(style);}
-          const css='a[href*="/c/"]:not([data-wg-project-allowed="1"]),a[href*="/share/"]:not([data-wg-project-allowed="1"]),a[href*="/g/"]:not([data-wg-project-allowed="1"]),[data-wg-hidden-surface]{display:none!important} html[data-wg-main-blocked] main,html[data-wg-main-blocked] [role="main"]{visibility:hidden!important} html[data-wg-project-home] main,html[data-wg-project-home] [role="main"]{display:none!important}';
+          const css='a[href*="/c/"]:not([data-wg-project-allowed="1"]),a[href*="/share/"]:not([data-wg-project-allowed="1"]),a[href*="/g/"]:not([data-wg-project-allowed="1"]) ,[data-wg-hidden-surface],[data-testid*="search"],[role="dialog"]{display:none!important} html[data-wg-main-blocked] main,html[data-wg-main-blocked] [role="main"]{visibility:hidden!important} html[data-wg-project-home] main,html[data-wg-project-home] [role="main"]{display:none!important}';
           if(style.textContent!==css)style.textContent=css;
           const home=allowedHost(location.hostname)&&location.pathname==='/'&&!location.search&&!location.hash&&
             !!document.querySelector('main,[role="main"]');
@@ -167,8 +168,9 @@ object ProjectFilterScript {
           const projectAllowed=!!(activeProjectId&&projectVerified&&!conflicts.has(activeProjectId)&&allowedProjects.has(activeProjectId)&&activeName&&matches(activeName));
           if(home||projectAllowed)document.documentElement.removeAttribute('data-wg-main-blocked');
           else document.documentElement.setAttribute('data-wg-main-blocked','1');
-          const projects=Array.from(allowedProjects.values()).sort((a,b)=>norm(a.name).localeCompare(norm(b.name)));
-          return {
+          const projects=Array.from(allowedProjects.values()).map(p=>({id:p.id,name:p.name,route:p.route}))
+            .sort((a,b)=>norm(a.name).localeCompare(norm(b.name)));
+          const result={
             route:activeRoute||(home?'https://chatgpt.com/':''),
             home:home,
             projectId:activeProjectId,
@@ -179,6 +181,7 @@ object ProjectFilterScript {
             projects:projects,
             ready:document.readyState!=='loading'
           };
+          return result;
         }catch(e){return null;}})()
     """.trimIndent()
 }

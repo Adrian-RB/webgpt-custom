@@ -38,7 +38,7 @@ jobs:
           bash gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
           bash gradlew --no-daemon :app:dependencies --configuration debugRuntimeClasspath
       - name: Record development artifact provenance
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/chat/v0.0.1')
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/chat/v0.0.1.2-project-filter')
         run: |
           set -euo pipefail
           apk=app/build/outputs/apk/debug/app-debug.apk
@@ -57,7 +57,7 @@ jobs:
           git rev-parse HEAD > artifacts/SOURCE_COMMIT.txt
           (cd artifacts && sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/chat/v0.0.1')
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/chat/v0.0.1.2-project-filter')
         with:
           name: webgpt-custom-dev
           path: artifacts/

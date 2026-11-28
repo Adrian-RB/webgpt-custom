@@ -70,6 +70,9 @@ class WebViewController(
     private var filterRequest = 0L
     private var filterPending = false
     private var filterDeadline = 0L
+    private var lastVerifiedAt = 0L
+    private var lastFilterDocumentTitle: String? = null
+    private var renameConfirmation: AlertDialog? = null
     private var filterAuth = false
     private var filterDeniedRoute: String? = null
     private var creationPrefix: String? = null
@@ -80,9 +83,9 @@ class WebViewController(
     private fun rawRoute()=SecurityPolicy.route(view?.url)
     private fun hideFiltered(message: String = "Checking conversation access…",invalidate: Boolean = true) {
         if(!filtered) return
-        if(invalidate) { filterRequest++; filterPending=false; filterDeadline=0L; candidateRename=null; renameButton?.visibility=android.view.View.GONE }
+        if(invalidate) { filterRequest++; filterPending=false; filterDeadline=0L; candidateRename=null; renameButton?.visibility=android.view.View.GONE; renameConfirmation?.dismiss();renameConfirmation=null }
         val hadVisible=filterRoute!=null || filterAuth
-        filterRoute=null; filterTitle=null; filterAuth=false
+        filterRoute=null; filterTitle=null; filterAuth=false; lastVerifiedAt=0L
         view?.alpha=0f
         view?.importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         coverText?.text=message
@@ -92,7 +95,7 @@ class WebViewController(
     private fun revealFiltered(route: String?,title: String?,auth: Boolean=false) {
         if(closed || !filtered) return
         val changed=filterRoute!=route || filterTitle!=title || filterAuth!=auth
-        filterRoute=route;filterTitle=title;filterAuth=auth
+        filterRoute=route;filterTitle=title;filterAuth=auth;lastVerifiedAt=SystemClock.uptimeMillis()
         view?.alpha=1f
         view?.importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         cover?.visibility=android.view.View.GONE
@@ -126,7 +129,8 @@ class WebViewController(
             setOnClickListener {
                 val candidate=candidateRename ?: return@setOnClickListener
                 if(rawRoute()!=candidate.first || closed || loading || !foreground)return@setOnClickListener
-                AlertDialog.Builder(activity).setTitle("Apply selected prefix?")
+                renameConfirmation?.dismiss()
+                renameConfirmation=AlertDialog.Builder(activity).setTitle("Apply selected prefix?")
                     .setMessage("Only continue if you just created this chat. This attempts to rename that new conversation on ChatGPT. Existing conversations must not be renamed by the filter.")
                     .setNegativeButton("Cancel",null)
                     .setPositiveButton("Apply") { _,_ ->
@@ -139,7 +143,8 @@ class WebViewController(
                                 }
                             }
                         }
-                    }.show()
+                    }.create()
+                renameConfirmation?.show()
             }
         }
         panel.addView(checkNotNull(renameButton))
@@ -177,7 +182,13 @@ class WebViewController(
             // Preserve in-flight inspections of the same document.
             hideFiltered("Checking conversation access…",false)
         }
-        if(filterPending && SystemClock.uptimeMillis()<filterDeadline) return
+        val now=SystemClock.uptimeMillis()
+        if(filterRoute!=null && now-lastVerifiedAt>1500L) {
+            // A stalled renderer must not extend an old title approval indefinitely.
+            documentEpoch++;cancelPending();cancelRestore()
+            hideFiltered("Conversation verification timed out.")
+        }
+        if(filterPending && now<filterDeadline) return
         val token=++filterRequest
         val epoch=documentEpoch
         filterPending=true
@@ -193,8 +204,10 @@ class WebViewController(
             if(verified) {
                 filterDeniedRoute=null
                 if(route!=SecurityPolicy.HOME) creationPrefix=null
+                val fresh=filterRoute!=route
                 revealFiltered(route,if(route==SecurityPolicy.HOME) null else title)
                 publishApprovedRoute(route,if(route==SecurityPolicy.HOME) "ChatGPT" else title)
+                if(fresh) events.routeChanged(route,if(route==SecurityPolicy.HOME) "ChatGPT" else title)
             } else {
                 if(filterRoute!=null) { documentEpoch++;cancelPending();cancelRestore() }
                 candidateRename=null;renameButton?.visibility=android.view.View.GONE
@@ -272,9 +285,11 @@ class WebViewController(
                 // Do not record a provisional navigation as a committed route.
             }
             override fun doUpdateVisitedHistory(v: WebView, url: String?, isReload: Boolean) {
-                if (!closed && !securityBlocked && !loading && !failed && SecurityPolicy.route(url)!=null &&
-                    SecurityPolicy.route(url)==SecurityPolicy.route(v.url)) {
-                    if(filtered) { hideFiltered();inspectFilter() } else publishRoute(v.url,null)
+                if (!closed && !securityBlocked && !loading && !failed) {
+                    if(filtered) {
+                        if(rawRoute()!=filterRoute || !SecurityPolicy.internal(v.url)) hideFiltered()
+                        inspectFilter()
+                    } else if(SecurityPolicy.route(url)!=null && SecurityPolicy.route(url)==SecurityPolicy.route(v.url)) publishRoute(v.url,null)
                 }
             }
             override fun onPageCommitVisible(v: WebView,url: String) { commitDocument(v,url) }
@@ -301,7 +316,13 @@ class WebViewController(
         w.webChromeClient = object : WebChromeClient() {
             override fun onReceivedTitle(v: WebView, title: String?) {
                 if (!closed && !securityBlocked && !loading && !failed) {
-                    if(filtered) { hideFiltered();inspectFilter() } else publishRoute(v.url, title)
+                    if(filtered) {
+                        if(title!=lastFilterDocumentTitle || rawRoute()!=filterRoute) {
+                            lastFilterDocumentTitle=title
+                            hideFiltered()
+                        }
+                        inspectFilter()
+                    } else publishRoute(v.url, title)
                 }
             }
             override fun onPermissionRequest(request: PermissionRequest) = requestMicrophone(request)
@@ -381,7 +402,7 @@ class WebViewController(
                 }
                 if(filtered) inspectFilter() else publishRoute(url,w.title)
             }
-            handler.postDelayed(this,if(filtered) 250 else 1000)
+            handler.postDelayed(this,if(filtered) 500 else 1000)
         }
     }
     private fun overrideNavigation(url: String, gesture: Boolean): Boolean {
@@ -470,7 +491,7 @@ class WebViewController(
         }
     }
     override fun currentRoute() = if (closed || securityBlocked || loading || awaitingStart || failed) null
-        else rawRoute()?.takeIf { !filtered || filterRoute==it }
+        else rawRoute()?.takeIf { !filtered || (filterRoute==it && SystemClock.uptimeMillis()-lastVerifiedAt<=1500L) }
     override fun checkpointRoute() = if(filtered) currentRoute() else currentRoute() ?: committedSafe
     override fun navigate(url: String) {
         if (closed || securityBlocked || !SecurityPolicy.internal(url)) return
@@ -691,7 +712,7 @@ class WebViewController(
         if(closed) return
         foreground=true
         view?.onResume()
-        if(filtered) { hideFiltered();inspectFilter() }
+        if(filtered && (picker==null && permission==null && downloadPicker==null)) { hideFiltered();inspectFilter() }
         handler.removeCallbacks(pollTask)
         handler.post(pollTask)
     }
@@ -709,6 +730,7 @@ class WebViewController(
         cancelPending()
         val w = view
         view = null
+        renameConfirmation?.dismiss();renameConfirmation=null
         cover?.let { container.removeView(it) };cover=null;coverText=null;renameButton=null;candidateRename=null
         if(filtered) visibleTitle(null,null)
         if (w != null) {

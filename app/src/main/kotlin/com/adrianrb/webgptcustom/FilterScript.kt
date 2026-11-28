@@ -84,6 +84,12 @@ object FilterScript {
             }
             if(r===active&&nav&&title)titles.push(title);
           }
+          // A conversation row with no single supported route/title is unverifiable.
+          for(const row of document.querySelectorAll('[data-testid="history-item"],[data-testid="conversation-item"]')){
+            const links=Array.from(row.querySelectorAll('a[href]')).filter(a=>routeOf(a.href));
+            if(links.length!==1||links[0].getAttribute('data-wg-prefix-allowed')!=='1')
+              row.setAttribute('data-wg-hidden-surface','1');
+          }
           // Search results can contain body snippets and non-link controls.
           // Hide identifiable unsupported dialogs rather than trust excerpt text.
           for(const surface of document.querySelectorAll('[data-testid*="search-dialog"],[data-testid*="search-modal"],[role="dialog"]')){
@@ -91,7 +97,8 @@ object FilterScript {
             if(unsafe)surface.setAttribute('data-wg-hidden-surface','1');
           }
           const main=document.querySelector('main,[role="main"]');
-          const safeHome=location.pathname==='/'&&!!main&&!main.querySelector('[data-message-id],[data-testid^="conversation-turn-"]');
+          const safeHome=location.pathname==='/'&&!!main&&!main.querySelector('[data-message-id],[data-testid^="conversation-turn-"]')&&
+            (!!main.querySelector('#prompt-textarea,[data-testid="prompt-textarea"]')||!!document.querySelector('[data-testid="login-button"]'));
           const headers=Array.from(document.querySelectorAll('header [data-testid="conversation-title"]'));
           if(active&&headers.length===1) {
             const text=(headers[0].textContent||'').trim();
@@ -106,13 +113,23 @@ object FilterScript {
         const titles=scan();
         // Each evaluation installs a narrow observer for late/recycled entries.
         // A title change requires a fresh native route/title check as well.
-        const observer=new MutationObserver(()=>{observer.disconnect();scan();
+        const observer=new MutationObserver(records=>{
+          const changedRoute=routeOf(location.href)!==current;
+          const relevant=changedRoute||records.some(r=>{
+            const el=r.target.nodeType===1?r.target:r.target.parentElement;
+            if(!el||typeof el.closest!=='function')return true;
+            if(el.closest('nav,aside,header,head,[role="navigation"],[role="dialog"],[data-testid*="search"]'))return true;
+            return !current; // home must hide when a new conversation starts
+          });
+          if(!relevant)return;
+          observer.disconnect();scan();
           observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['href','title']});});
         observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['href','title']});
         window.__wgPrefixObserver=observer;
         const title=titleEvidence(current,titles);
         const main=document.querySelector('main,[role="main"]');
-        const safeHome=home&&!!main&&!main.querySelector('[data-message-id],[data-testid^="conversation-turn-"]');
+        const safeHome=home&&!!main&&!main.querySelector('[data-message-id],[data-testid^="conversation-turn-"]')&&
+          (!!main.querySelector('#prompt-textarea,[data-testid="prompt-textarea"]')||!!document.querySelector('[data-testid="login-button"]'));
         return {route:current||(home?'https://chatgpt.com/':''),title:title,
           home:safeHome,ready:document.readyState!=='loading',
           newChat:!!(tracker.armed&&tracker.candidate===current&&tracker.prefix===newPrefix&&Date.now()<tracker.until)};

@@ -73,6 +73,10 @@ class TabManager(
                 override fun restrictedRoute(route: String) {
                     if(disposed || gen!=generation || id!=state.activeId) return
                     pendingNavigation=null
+                    restoreRequest++
+                    backgroundEpoch++
+                    // Capture callbacks cannot repopulate a revoked route.
+                    if(confirming) { ui.dismissConfirmation();confirming=false;busy=false;operation++ }
                     val next=state.copy(tabs=state.tabs.map { it.withoutRoute(route) })
                     save(next,false)
                 }
@@ -292,8 +296,9 @@ class TabManager(
     }
     fun addNewChat(prefix: String) {
         checkpoint(true) {
+            val before=state.activeId
             switchTo(state.add())
-            engine?.prepareNewChat(prefix)
+            if(!disposed && state.activeId!=before) engine?.prepareNewChat(prefix)
         }
     }
     fun closeTab(id: String) {

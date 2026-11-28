@@ -20,6 +20,16 @@ class ConversationFilterTest {
         assertNull(ConversationFilter.validate(listOf(" ")))
         assertNull(ConversationFilter.validate(listOf("-")))
     }
+    @Test fun policyCodecFailsClosed() {
+        val policy=ConversationFilter.validate(listOf("tcg","forge"))!!
+        assertEquals(policy,FilterStorage.decode(FilterStorage.encode(policy)))
+        listOf("{}", "{", """{"version":1,"locked":false,"words":["tcg"]}""",
+            """{"version":1,"locked":true,"words":["tcg","tcg"]}""",
+            """{"version":1,"locked":true,"words":[17]}""",
+            """{"version":1,"locked":true,"words":["TCG"]}""").forEach {
+            assertSame(ConversationFilter.Damaged,FilterStorage.decode(it))
+        }
+    }
     @Test fun deniedRouteRemovedFromAllMetadata() {
         val route="https://chatgpt.com/c/denied"
         val allowed="https://chatgpt.com/c/allowed"

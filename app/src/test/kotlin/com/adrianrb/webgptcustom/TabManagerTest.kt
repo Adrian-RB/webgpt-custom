@@ -27,6 +27,8 @@ class TabManagerTest {
     private class Fake(val events:BrowserEngine.Events,val log:MutableList<String>,
                        val closeAction:()->Unit,val p:Position):BrowserEngine {
         var route=SecurityPolicy.HOME
+        var newPrefix:String?=null
+        override fun prepareNewChat(prefix:String){newPrefix=prefix}
         var deferred=false
         var positionAvailable=true
         var busyPage=false
@@ -71,6 +73,28 @@ class TabManagerTest {
         },ui)
         val m=newManager().also{it.start()}
         val e get()=engines.last()
+    }
+    @Test fun newChatPrefixOnlyAppliesAfterSuccessfulSwitch() {
+        val f=Fixture()
+        f.store.fail=true
+        f.m.addNewChat("tcg")
+        assertNull(f.e.newPrefix)
+        f.store.fail=false
+        f.m.addNewChat("forge")
+        assertEquals("forge",f.e.newPrefix)
+        assertEquals(1,f.live)
+    }
+    @Test fun deniedRoutePrunesAllTabsAndStaleAdapterCannotRevoke() {
+        val f=Fixture()
+        val route="https://chatgpt.com/c/private"
+        f.e.navigate(route)
+        val old=f.e
+        f.m.add()
+        f.e.navigate(route)
+        old.events.restrictedRoute(route)
+        assertTrue(f.m.state.tabs.any { it.route==route })
+        f.e.events.restrictedRoute(route)
+        assertTrue(f.m.state.tabs.none { route in it.history || route in it.positions })
     }
     @Test fun tenTabsOneLiveEngineAndIndependentPositions() {
         val f=Fixture()

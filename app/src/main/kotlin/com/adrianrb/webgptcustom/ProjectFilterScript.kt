@@ -23,7 +23,7 @@ object ProjectFilterScript {
               const u=new URL(url,location.href);
               if(u.protocol!=='https:'||!allowedHost(u.hostname)||u.port||u.username||u.password)return null;
               const p=u.pathname.replace(/\/$/,'')||'/';
-              return /^\/(?:c/[A-Za-z0-9_-]{1,200}|g/[A-Za-z0-9_-]{1,200}(?:/c/[A-Za-z0-9_-]{1,200}|/project)?|share/[A-Za-z0-9_-]{1,200})$/.test(p)
+              return /^\/(?:c\/[A-Za-z0-9_-]{1,200}|g\/[A-Za-z0-9_-]{1,200}(?:\/c\/[A-Za-z0-9_-]{1,200}|\/project)?|share\/[A-Za-z0-9_-]{1,200})$/.test(p)
                 ?'https://chatgpt.com'+p:null;
             }catch(e){return null;}
           };

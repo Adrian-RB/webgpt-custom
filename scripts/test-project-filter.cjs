@@ -12,7 +12,7 @@ function makeEnvironment({href='https://chatgpt.com/',projects=[],chats=[],mainC
   const anchor=(url,name,where='nav')=>{
     const r=row();
     const a=Object.assign(attrs(),{
-      href:url,textContent:name||'',
+      href:url,row:r,textContent:name||'',
       querySelectorAll(selector){return selector.includes('span[dir="auto"]')&&name?[{textContent:name}]:[]},
       closest(selector){
         if(selector==='nav,aside,[role="navigation"]'&&where==='nav')return nav;
@@ -79,9 +79,9 @@ function makeEnvironment({href='https://chatgpt.com/',projects=[],chats=[],mainC
   assert.equal(e.projectAnchors[0].attrs['data-wg-project-allowed'],'1');
   assert.equal(e.chatAnchors[0].attrs['data-wg-project-allowed'],'1');
   assert.equal(e.projectAnchors[1].attrs['data-wg-project-allowed'],undefined);
-  assert.equal(e.projectAnchors[1].attrs['data-wg-hidden-surface'],'1');
-  assert.equal(e.standaloneAnchors[0].attrs['data-wg-hidden-surface'],'1');
-  assert.equal(e.gptAnchors[0].attrs['data-wg-hidden-surface'],'1');
+  assert.equal(e.projectAnchors[1].row.attrs['data-wg-hidden-surface'],'1');
+  assert.equal(e.standaloneAnchors[0].row.attrs['data-wg-hidden-surface'],'1');
+  assert.equal(e.gptAnchors[0].row.attrs['data-wg-hidden-surface'],'1');
   assert.equal(e.navNewChat.attrs['data-wg-hidden-surface'],'1');
   assert.equal(e.navSearch.attrs['data-wg-hidden-surface'],'1');
   assert.equal(e.projectComposer.attrs['data-wg-hidden-surface'],undefined);

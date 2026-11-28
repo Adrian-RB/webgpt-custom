@@ -32,6 +32,8 @@ class WebViewController(
     private val activity: Activity, private val container: ViewGroup,
     private val events: BrowserEngine.Events, private val requestCode: () -> Int,
     private val filter: ProjectFilter = ProjectFilter.Open,
+    private val diagnostics: DiscoveryDiagnostics? = null,
+    private val exportDiagnostics: ()->Unit = {},
     private val visibleProject: (String?,String?,List<ProjectRef>) -> Unit = { _,_,_ -> }
 ) : BrowserEngine {
     private val handler = Handler(Looper.getMainLooper())
@@ -65,6 +67,27 @@ class WebViewController(
     private var touchY = 0f
     private var cover: android.widget.LinearLayout? = null
     private var coverText: android.widget.TextView? = null
+    private var projectRows: android.widget.LinearLayout? = null
+    private var progress: android.widget.ProgressBar? = null
+    private var discoveryStarted=SystemClock.uptimeMillis()
+    private var lastDiscoveryScan=0L
+    private var landingProjects:List<ProjectRef> = emptyList()
+    private var landingStatus=""
+    private fun dp(n:Int)=(n*activity.resources.displayMetrics.density+.5f).toInt()
+    private fun log(event:DiscoveryDiagnostics.Event,counts:org.json.JSONObject?=null) { diagnostics?.record(event,DiscoveryDiagnostics.route(view?.url),counts) }
+    private fun status(message:String,working:Boolean=false) { coverText?.text=message;progress?.visibility=if(working) android.view.View.VISIBLE else android.view.View.GONE }
+    private fun clearLanding() { landingProjects=emptyList();landingStatus="";projectRows?.removeAllViews() }
+    private fun showLanding(projects:List<ProjectRef>,message:String,working:Boolean) {
+        if(landingStatus!=message) { landingStatus=message;status(message,working) } else status(message,working)
+        if(landingProjects!=projects) {
+            landingProjects=projects.toList()
+            projectRows?.removeAllViews()
+            for(p in projects)projectRows?.addView(android.widget.Button(activity).apply {
+                text=p.name;isAllCaps=false;gravity=android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+                minHeight=dp(48);setOnClickListener { if(!closed&&foreground&&rawRoute()==SecurityPolicy.HOME&&landingProjects.contains(p)&&SystemClock.uptimeMillis()-lastVerifiedAt<=1500L) navigate(p.route) else events.notice("Project list expired. Refresh and retry.") }
+            })
+        }
+    }
     private var filterRoute: String? = null
     private var filterProjectId: String? = null
     private var filterProjectName: String? = null
@@ -98,7 +121,8 @@ class WebViewController(
         }
         view?.alpha=0f
         view?.importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        coverText?.text=message
+        clearLanding()
+        status(message,message.startsWith("Checking")||message.startsWith("Verifying")||message.startsWith("Rechecking"))
         cover?.visibility=android.view.View.VISIBLE
     }
     private fun revealFiltered(
@@ -109,9 +133,10 @@ class WebViewController(
             filterProjectName!=projectName || filterProjects!=projects || filterAuth!=auth
         filterRoute=route;filterProjectId=projectId;filterProjectName=projectName
         filterProjects=projects;filterAuth=auth;lastVerifiedAt=SystemClock.uptimeMillis()
-        view?.alpha=1f
-        view?.importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-        cover?.visibility=android.view.View.GONE
+        val landing=route==SecurityPolicy.HOME&&!auth
+        view?.alpha=if(landing)0f else 1f
+        view?.importantForAccessibility=if(landing) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        cover?.visibility=if(landing) android.view.View.VISIBLE else android.view.View.GONE
         if(changed) visibleProject(route,projectName,projects)
     }
     private fun addFilterCover(w: WebView) {
@@ -129,11 +154,22 @@ class WebViewController(
             text="Checking project access…"
             setTextSize(16f)
         }
+        panel.gravity=android.view.Gravity.TOP
+        panel.setPadding(dp(16),dp(16),dp(16),dp(12))
+        panel.addView(android.widget.TextView(activity).apply { text="Allowed projects";textSize=22f;setTypeface(typeface,android.graphics.Typeface.BOLD) })
         panel.addView(label)
-        panel.addView(android.widget.Button(activity).apply {
-            text="Return to allowed projects"
-            setOnClickListener { navigate(SecurityPolicy.HOME) }
-        })
+        progress=android.widget.ProgressBar(activity).also { panel.addView(it,android.widget.LinearLayout.LayoutParams(dp(32),dp(32)).apply { gravity=android.view.Gravity.CENTER_HORIZONTAL }) }
+        val rows=android.widget.LinearLayout(activity).apply { orientation=android.widget.LinearLayout.VERTICAL }
+        projectRows=rows
+        panel.addView(android.widget.ScrollView(activity).apply { addView(rows) },android.widget.LinearLayout.LayoutParams(-1,0,1f))
+        val actions=android.widget.LinearLayout(activity).apply { orientation=android.widget.LinearLayout.HORIZONTAL }
+        fun action(title:String,run:()->Unit) { actions.addView(android.widget.Button(activity).apply { text=title;isAllCaps=false;setOnClickListener { run() } },android.widget.LinearLayout.LayoutParams(0,-2,1f)) }
+        if(filter is ProjectFilter.Locked) {
+            action("Retry") { log(DiscoveryDiagnostics.Event.RETRY);navigate(SecurityPolicy.HOME) }
+            action("Sign in") { navigate("https://chatgpt.com/auth/login") }
+        } else { label.text="Filter configuration is unreadable. Access remains blocked.";progress?.visibility=android.view.View.GONE }
+        panel.addView(actions)
+        panel.addView(android.widget.Button(activity).apply { text="Export diagnostics";isAllCaps=false;setOnClickListener { exportDiagnostics() } })
         cover=panel;coverText=label
         w.alpha=0f
         w.importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -158,6 +194,7 @@ class WebViewController(
             cancelPending()
         if(route!=filterDeniedRoute)filterDeniedRoute=null
         if(authPage(url)) {
+            log(DiscoveryDiagnostics.Event.AUTH)
             projectEvidenceGate.reset()
             if(!filterAuth) revealFiltered(null,null,null,emptyList(),true)
             return
@@ -177,6 +214,13 @@ class WebViewController(
             hideFiltered("Project verification timed out.")
         }
         if(filterPending && now<filterDeadline)return
+        if(filterPending)log(DiscoveryDiagnostics.Event.INSPECT_TIMEOUT)
+        if(route==SecurityPolicy.HOME&&now-lastDiscoveryScan>=1200L) {
+            lastDiscoveryScan=now
+            w.evaluateJavascript(ProjectDiscoveryScript.inspect) { raw ->
+                if(!closed&&w===view&&url==w.url&&foreground)log(DiscoveryDiagnostics.Event.DISCOVERY,PositionManager.decode(raw))
+            }
+        }
         val token=++filterRequest
         val epoch=documentEpoch
         filterPending=true
@@ -188,9 +232,12 @@ class WebViewController(
             val o=PositionManager.decode(raw)
             val evidenceAvailable=o!=null && o.optString("route")==route && o.optBoolean("ready")
             if(!evidenceAvailable) {
-                hideFiltered("Project information is unavailable. Access remains blocked.")
+                log(DiscoveryDiagnostics.Event.INSPECT_FAILED)
+                hideFiltered(if(route==SecurityPolicy.HOME&&SystemClock.uptimeMillis()-discoveryStarted<15000L) "Checking project discovery…" else "Unable to identify the project list. Retry or export diagnostics.")
                 return@evaluateJavascript
             }
+            val counts=o?.optJSONObject("counts")
+            log(DiscoveryDiagnostics.Event.DISCOVERY,counts)
             val projects=ProjectAccess.projectsFrom(o,policy)
             val projectName=o.optString("projectName").takeIf { it.isNotBlank()&&it!="null" }.orEmpty()
             val routeProjectId=ProjectAccess.projectIdForRoute(route)
@@ -217,12 +264,25 @@ class WebViewController(
             if(verified) {
                 filterDeniedRoute=null
                 revealFiltered(route,if(home)null else projectId,if(home)null else projectName,projects)
-                publishApprovedRoute(route,if(home)"ChatGPT" else projectName)
+                if(home) {
+                    val waiting=SystemClock.uptimeMillis()-discoveryStarted<15000L
+                    val named=counts?.optInt("namedProjects") ?: 0
+                    val message=when {
+                        projects.isNotEmpty() -> "Select an allowed project"
+                        waiting -> "Discovering your projects…"
+                        named>0 -> "No matching projects found in the detected list. Retry to check again."
+                        else -> "Unable to discover projects. Sign in, retry, or export diagnostics."
+                    }
+                    showLanding(projects,message,projects.isEmpty()&&waiting)
+                }
+                log(DiscoveryDiagnostics.Event.ALLOWED,counts)
+                publishApprovedRoute(route,if(home)"Projects" else projectName)
                 deliverDeferredResults()
             } else {
+                log(DiscoveryDiagnostics.Event.DENIED,counts)
                 if(filterRoute!=null) { documentEpoch++;cancelPending();cancelRestore() }
                 hideFiltered(if(route==SecurityPolicy.HOME)
-                    "The filtered project list could not be verified. Open the ChatGPT sidebar and retry."
+                    "Unable to identify the project list. Retry or export diagnostics."
                 else "This conversation is not verified as belonging to an allowed project.",false)
                 if(route!=SecurityPolicy.HOME&&filterDeniedRoute!=route) {
                     filterDeniedRoute=route
@@ -287,6 +347,8 @@ class WebViewController(
                 failed = false
                 awaitingStart = false
                 lastStarted = url
+                discoveryStarted=SystemClock.uptimeMillis();lastDiscoveryScan=0L
+                log(DiscoveryDiagnostics.Event.PAGE_START)
                 // Do not record a provisional navigation as a committed route.
             }
             override fun doUpdateVisitedHistory(v: WebView, url: String?, isReload: Boolean) {
@@ -313,6 +375,7 @@ class WebViewController(
                 if (!closed) { if (e.url==v.url || e.url==lastStarted) failDocument(e.url); events.notice("Secure connection failed") }
             }
             override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
+                log(DiscoveryDiagnostics.Event.RENDERER_LOST)
                 disposeView(true)
                 events.rendererLost()
                 return true
@@ -396,6 +459,7 @@ class WebViewController(
         override fun run() {
             if (closed || !foreground) return
             val w = view ?: return
+            if(filtered&&loading&&SystemClock.uptimeMillis()-discoveryStarted>20000L)status("Connection is taking longer than expected. Retry or export diagnostics.")
             if (!loading && !failed && !securityBlocked) {
                 val url=w.url
                 if(url!=null && url!="about:blank" && !SecurityPolicy.internal(url)) {
@@ -456,6 +520,7 @@ class WebViewController(
         if(!matchesCurrent && !(loading && matchesStart)) return
         val wasLoading=loading
         loading=false
+        if(wasLoading)log(DiscoveryDiagnostics.Event.PAGE_READY)
         publishRoute(v.url,v.title)
         if(wasLoading && !filtered) currentRoute()?.let { events.routeChanged(it,v.title) }
     }
@@ -463,6 +528,7 @@ class WebViewController(
         if(closed || failed || awaitingStart || (url!=lastStarted && url!=view?.url)) return
         failed=true
         loading=false
+        log(DiscoveryDiagnostics.Event.PAGE_FAILED)
         hideFiltered("Page could not be verified. Return to allowed projects or refresh.")
         cancelRestore()
         cancelPending()
@@ -498,7 +564,8 @@ class WebViewController(
     override fun navigate(url: String) {
         if (closed || securityBlocked || !SecurityPolicy.internal(url)) return
         if(filter===ProjectFilter.Damaged) { hideFiltered("Filter configuration is unreadable. Reset app data to recover.");return }
-        hideFiltered()
+        discoveryStarted=SystemClock.uptimeMillis();lastDiscoveryScan=0L
+        hideFiltered("Checking connection to ChatGPT…")
         cancelRestore()
         cancelPending()
         documentEpoch++
@@ -741,6 +808,7 @@ class WebViewController(
     }
     override fun background() {
         foreground=false
+        log(DiscoveryDiagnostics.Event.BACKGROUND)
         handler.removeCallbacks(pollTask)
         if(filtered) hideFiltered("Rechecking project access on return…")
         view?.onPause()

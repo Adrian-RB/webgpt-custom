@@ -52,20 +52,22 @@ object ProjectFilterScript {
             const unique=Array.from(new Set(values.map(norm)));
             if(unique.length===1)return values.find(v=>norm(v)===unique[0])||'';
             if(unique.length>1)return '';
-            const fallback=anchor.getAttribute('title')||anchor.getAttribute('aria-label')||'';
+            const fallback=anchor.getAttribute('title')||anchor.getAttribute('aria-label')||anchor.textContent||'';
             const value=fallback.trim();
             return value.length>0&&value.length<=120&&!/[\r\n]/.test(value)?value:'';
           };
           const rowFor=anchor=>anchor.closest('[data-testid="project-item"],[data-testid="project-row"],[data-testid="history-item"],[data-testid="conversation-item"],li,[role="listitem"]')||anchor;
-          const navSelector='nav a[href],aside a[href],[role="navigation"] a[href]';
+          const navSelector='nav a[href],aside a[href],[role="navigation"] a[href],#stage-slideover-sidebar a[href],[data-testid="sidebar"] a[href]';
           for(const el of document.querySelectorAll('[data-wg-hidden-surface]'))el.removeAttribute('data-wg-hidden-surface');
           const navAnchors=Array.from(document.querySelectorAll(navSelector));
           const allAnchors=Array.from(document.querySelectorAll('a[href]'));
           for(const a of allAnchors)a.removeAttribute('data-wg-project-allowed');
+          let projectLinks=0;
           const byId=new Map(),conflicts=new Set();
           for(const a of navAnchors){
             const p=projectOf(routeOf(a.href));
             if(!p||p.kind!=='root')continue;
+            projectLinks++;
             const name=nameOf(a);
             if(!name)continue;
             const previous=byId.get(p.id);
@@ -179,7 +181,8 @@ object ProjectFilterScript {
             projectVerified:projectVerified,
             membershipVerified:membershipVerified,
             projects:projects,
-            ready:document.readyState!=='loading'
+            ready:document.readyState!=='loading',
+            counts:{anchors:allAnchors.length,navigationAnchors:navAnchors.length,projectLinks:projectLinks,namedProjects:byId.size,matches:projects.length,main:document.querySelector('main,[role="main"]')?1:0,navigation:navAnchors.length?1:0,ready:document.readyState!=='loading'?1:0}
           };
           return result;
         }catch(e){return null;}})()

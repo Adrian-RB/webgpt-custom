@@ -53,6 +53,8 @@ class MainActivity : Activity(), TabManager.Ui {
     private lateinit var saved: Button
     private lateinit var bottom: Button
     private var requestSequence = 100
+    private lateinit var diagnostics:DiscoveryDiagnostics
+    private var diagnosticRequest:Int?=null
     private var lastTabSignature = ""
     private var lastNotice: Toast? = null
     private var confirmation: AlertDialog? = null
@@ -79,6 +81,9 @@ class MainActivity : Activity(), TabManager.Ui {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestSequence = savedInstanceState?.getInt("requestSequence",100) ?: 100
+        diagnostics=DiscoveryDiagnostics(this)
+        diagnostics.record(DiscoveryDiagnostics.Event.START)
+        diagnosticRequest=savedInstanceState?.getInt("diagnosticRequest",-1)?.takeIf { it>=0 }
         filterStorage=FilterStorage(this)
         filter=filterStorage.read()
         makeUi()
@@ -90,7 +95,7 @@ class MainActivity : Activity(), TabManager.Ui {
     private fun startManager() {
         val storage=TabStorage(this,filter!==ProjectFilter.Open)
         manager=TabManager(storage,{ events ->
-            WebViewController(this,host,events,{ ++requestSequence },filter) { route,projectName,projects ->
+            WebViewController(this,host,events,{ ++requestSequence },filter,diagnostics,{ exportDiagnostics() }) { route,projectName,projects ->
                 approvedRoute=route;approvedTitle=projectName;verifiedProjects=projects
                 if(!switchingManager) latestState?.let { changed(it,latestBusy,latestAvailable) }
             }
@@ -111,10 +116,10 @@ class MainActivity : Activity(), TabManager.Ui {
         when(val current=filter) {
             ProjectFilter.Damaged -> AlertDialog.Builder(this).setTitle("Project filter unavailable")
                 .setMessage("The permanent project filter cannot be read. Access stays blocked. Clearing app data or reinstalling resets the filter.")
-                .setPositiveButton("OK",null).show()
+                .setNeutralButton("Export diagnostics") { _,_ -> exportDiagnostics() }.setPositiveButton("OK",null).show()
             is ProjectFilter.Locked -> AlertDialog.Builder(this).setTitle("Permanent project filter")
                 .setMessage(current.words.joinToString("\n")+"\n\nThese prefixes apply to project names. All conversations inside matching projects are allowed regardless of chat title. Standalone conversations are blocked. This list is locked.")
-                .setPositiveButton("OK",null).show()
+                .setNeutralButton("Export diagnostics") { _,_ -> exportDiagnostics() }.setPositiveButton("OK",null).show()
             ProjectFilter.Open -> configureFilter()
         }
     }
@@ -186,10 +191,11 @@ class MainActivity : Activity(), TabManager.Ui {
         if(locked==null) { manager.add();return }
         val projects=verifiedProjects
         if(projects.isEmpty()) {
-            notice("No matching projects are currently verified. Open the ChatGPT sidebar and wait for matching projects to load.")
+            manager.home()
+            notice("Discovering allowed projects")
             return
         }
-        fun open(index:Int) { projects.getOrNull(index)?.let { manager.add(it.route) } }
+        fun open(index:Int) { projects.getOrNull(index)?.takeIf { it in verifiedProjects }?.let { manager.add(it.route) } ?: notice("Project list changed. Refresh and retry.") }
         if(projects.size==1) { open(0);return }
         AlertDialog.Builder(this).setTitle("Open an allowed project")
             .setItems(projects.map { it.name }.toTypedArray()) { _,index -> open(index) }
@@ -456,6 +462,7 @@ class MainActivity : Activity(), TabManager.Ui {
     override fun onPause() { stopDragEdge(); if(::manager.isInitialized) manager.onBackground(); super.onPause() }
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("requestSequence",requestSequence)
+        outState.putInt("diagnosticRequest",diagnosticRequest ?: -1)
         super.onSaveInstanceState(outState)
     }
     override fun onDestroy() {
@@ -470,7 +477,31 @@ class MainActivity : Activity(), TabManager.Ui {
         super.onConfigurationChanged(config); applySystemTheme(); root.requestApplyInsets()
     }
     override fun onBackPressed() { manager.backOrExit() }
+    private fun exportDiagnostics() {
+        if(diagnosticRequest!=null)return
+        val code=++requestSequence
+        val stamp=java.text.SimpleDateFormat("yyyyMMdd-HHmmss",java.util.Locale.ROOT).format(java.util.Date())
+        diagnosticRequest=code
+        try { startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE);type="application/zip"
+            putExtra(Intent.EXTRA_TITLE,"WebGPT-Diagnostics-"+stamp+".zip")
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        },code) } catch(_:Exception) { diagnosticRequest=null;notice("Diagnostic destination unavailable") }
+    }
     override fun onActivityResult(code: Int,result: Int,data: Intent?) {
+        if(code==diagnosticRequest) {
+            diagnosticRequest=null
+            val uri=data?.data
+            if(result!=RESULT_OK||uri==null) { notice("Diagnostic export canceled");return }
+            val snapshot=diagnostics.snapshot()
+            // Bounded in-memory journal; no raw webpage content is exported.
+            try {
+                val out=contentResolver.openOutputStream(uri,"w") ?: error("No output")
+                DiscoveryDiagnostics.writeZip(out,snapshot)
+                notice("Diagnostics ZIP saved")
+            } catch(_:Exception) { notice("Diagnostic export failed; destination may be incomplete") }
+            return
+        }
         if(!manager.activityResult(code,result,data)) super.onActivityResult(code,result,data)
     }
     override fun onRequestPermissionsResult(code: Int,permissions: Array<out String>,grants: IntArray) {

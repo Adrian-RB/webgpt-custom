@@ -17,9 +17,11 @@ interface BrowserEngine {
     interface Events {
         fun routeChanged(route: String, title: String?)
         fun navigationFailed() {}
+        fun restrictedRoute(route: String) {}
         fun rendererLost()
         fun notice(message: String)
     }
+    fun prepareNewChat(prefix: String) {}
     fun navigate(url: String)
     fun reload()
     fun currentRoute(): String?

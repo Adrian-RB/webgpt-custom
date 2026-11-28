@@ -12,11 +12,11 @@ interface StateStore {
     fun write(state: BrowserState): Boolean
 }
 
-class TabStorage(context: Context) : StateStore {
+class TabStorage(context: Context,private val filtered: Boolean=false) : StateStore {
     private val directory = context.noBackupFilesDir
-    private val base = File(directory,"tabs-v1.json")
+    private val base = File(directory,if(filtered) "filtered-tabs-v1.json" else "tabs-v1.json")
     private val file = AtomicFile(base)
-    private val recovery = AtomicFile(File(directory,"tabs-v1-last-good.json"))
+    private val recovery = AtomicFile(File(directory,if(filtered) "filtered-tabs-v1-last-good.json" else "tabs-v1-last-good.json"))
     private var writeBlocked = false
     private var quarantinedDigest: ByteArray? = null
     var recoveryNotice = false
@@ -27,13 +27,15 @@ class TabStorage(context: Context) : StateStore {
     private fun quarantine(raw: ByteArray): Boolean {
         val digest=MessageDigest.getInstance("SHA-256").digest(raw)
         if(quarantinedDigest?.contentEquals(digest)==true) return true
-        val copy=AtomicFile(File(directory,"tabs-v1-corrupt-"+java.util.UUID.randomUUID()+".json"))
+        val copy=AtomicFile(File(directory,base.name+"-corrupt-"+java.util.UUID.randomUUID()+".json"))
         if(!writeBytes(copy,raw)) return false
         quarantinedDigest=digest
         recoveryNotice=true
         return true
     }
-    override fun read(): BrowserState {
+    override fun read(): BrowserState = readRaw().let { if(filtered) scrub(it) else it }
+    private fun scrub(state: BrowserState)=state.copy(tabs=state.tabs.map { it.copy(title="ChatGPT",customTitle=null) })
+    private fun readRaw(): BrowserState {
         val raw = try { file.readFully() } catch (_: java.io.FileNotFoundException) {
             if(primaryMayExist()) { recoveryNotice=true; writeBlocked=true }
             null
@@ -53,7 +55,7 @@ class TabStorage(context: Context) : StateStore {
     }
     override fun write(state: BrowserState): Boolean {
         if (writeBlocked) return false
-        val bytes = try { encode(state).toString().toByteArray(Charsets.UTF_8) }
+        val bytes = try { encode(if(filtered) scrub(state) else state).toString().toByteArray(Charsets.UTF_8) }
         catch (_: Exception) { return false }
         // Keep a separate last-known-good copy before replacing the primary.
         val previous = try { file.readFully() } catch (_: java.io.FileNotFoundException) {

@@ -32,6 +32,13 @@ data class TabState(
         if(i<h.lastIndex && h[i+1]==safe) h.removeAt(i+1)
         return copy(history=h,cursor=i,title="ChatGPT").visit(safe,title)
     }
+    fun withoutRoute(route: String): TabState {
+        if(route !in history && route !in positions)return this
+        val remaining=history.filterNot { it==route }.ifEmpty { listOf(SecurityPolicy.HOME) }
+        val index=if(this.route==route) (history.take(cursor).count { it!=route }-1).coerceIn(0,remaining.lastIndex)
+            else history.take(cursor).count { it!=route }.coerceIn(0,remaining.lastIndex)
+        return copy(history=remaining,cursor=index,title="ChatGPT",customTitle=null,positions=positions-route)
+    }
     fun move(delta: Int): TabState {
         val target = cursor + delta
         return if (target in history.indices) copy(cursor = target, title = "ChatGPT") else this

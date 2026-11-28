@@ -32,6 +32,16 @@ class MainActivity : Activity(), TabManager.Ui {
     private lateinit var tabScroll: HorizontalScrollView
     private lateinit var tabRow: LinearLayout
     private lateinit var plus: Button
+    private lateinit var filterButton: Button
+    private lateinit var filterStorage: FilterStorage
+    private var filter: ConversationFilter=ConversationFilter.Open
+    private var approvedRoute: String?=null
+    private var approvedTitle: String?=null
+    private var latestState: BrowserState?=null
+    private var latestBusy=false
+    private var latestAvailable=false
+    private var switchingManager=false
+    private var setupDialog: AlertDialog?=null
     private lateinit var back: Button
     private lateinit var forward: Button
     private lateinit var refresh: Button
@@ -66,14 +76,115 @@ class MainActivity : Activity(), TabManager.Ui {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestSequence = savedInstanceState?.getInt("requestSequence",100) ?: 100
+        filterStorage=FilterStorage(this)
+        filter=filterStorage.read()
         makeUi()
-        val storage = TabStorage(this)
-        manager = TabManager(storage,{ events ->
-            WebViewController(this,host,events,{ ++requestSequence })
+        startManager()
+        if(filter===ConversationFilter.Damaged) notice("Locked filter is unreadable; access blocked")
+        if (savedInstanceState==null) handleIncoming(intent)
+    }
+    private fun startManager() {
+        val storage=TabStorage(this,filter!==ConversationFilter.Open)
+        manager=TabManager(storage,{ events ->
+            WebViewController(this,host,events,{ ++requestSequence },filter) { route,title ->
+                approvedRoute=route;approvedTitle=title
+                if(!switchingManager) latestState?.let { changed(it,latestBusy,latestAvailable) }
+            }
         },this)
         manager.start()
-        if (storage.recoveryNotice) notice("Saved tab state recovery was needed; original data preserved where possible")
-        if (savedInstanceState==null) handleIncoming(intent)
+        if(storage.recoveryNotice) notice("Saved tab state recovery was needed; original data preserved where possible")
+        updateFilterIcon()
+    }
+    private fun updateFilterIcon() {
+        val locked=filter!==ConversationFilter.Open
+        val label=if(locked) "Locked conversation filter" else "Set permanent conversation filter"
+        filterButton.contentDescription=label
+        if(Build.VERSION.SDK_INT>=26) filterButton.tooltipText=label
+        setIcon(filterButton,if(locked) R.drawable.ic_filter_locked else R.drawable.ic_filter,"")
+    }
+    private fun filterDialog() {
+        if(latestBusy || switchingManager) return
+        when(val current=filter) {
+            ConversationFilter.Damaged -> AlertDialog.Builder(this).setTitle("Filter unavailable")
+                .setMessage("The permanent filter cannot be read. Access stays blocked. Clearing app data or reinstalling resets the filter.")
+                .setPositiveButton("OK",null).show()
+            is ConversationFilter.Locked -> AlertDialog.Builder(this).setTitle("Permanent conversation filter")
+                .setMessage(current.words.joinToString("\n")+"\n\nThis list is locked. It cannot be changed in the app.")
+                .setPositiveButton("OK",null).show()
+            ConversationFilter.Open -> configureFilter()
+        }
+    }
+    private fun configureFilter() {
+        val panel=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),dp(8)) }
+        val help=android.widget.TextView(this).apply {
+            text="Add allowed title prefixes, one word per entry. Any matching prefix qualifies. Example: TCG matches TCG - Scanner, not TCGtesting."
+        }
+        panel.addView(help)
+        val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+        val scroll=android.widget.ScrollView(this).apply { addView(rows) }
+        panel.addView(scroll,LinearLayout.LayoutParams(-1,dp(200)))
+        val fields=mutableListOf<EditText>()
+        fun addWord() {
+            if(fields.size>=64) { notice("Maximum 64 words");return }
+            val row=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL }
+            val input=EditText(this).apply { hint="Filter word";isSingleLine=true;filters=arrayOf(InputFilter.LengthFilter(80)) }
+            fields.add(input)
+            row.addView(input,LinearLayout.LayoutParams(0,-2,1f))
+            row.addView(button("×","Remove unsaved word") { fields.remove(input);rows.removeView(row) },LinearLayout.LayoutParams(dp(48),dp(48)))
+            rows.addView(row)
+        }
+        addWord()
+        panel.addView(button("Add word","Add another filter word") { addWord() })
+        val dialog=AlertDialog.Builder(this).setTitle("Permanent conversation filter").setView(panel)
+            .setNegativeButton("Cancel",null).setPositiveButton("Permanently Set",null).create()
+        setupDialog=dialog
+        dialog.setOnDismissListener { if(setupDialog===dialog)setupDialog=null }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val valid=ConversationFilter.validate(fields.map { it.text.toString() })
+            if(valid==null) { help.text="Enter distinct nonempty words (letters/numbers, no spaces).";return@setOnClickListener }
+            dialog.dismiss()
+            val confirm=AlertDialog.Builder(this).setTitle("Lock this list permanently?")
+                .setMessage(valid.words.joinToString("\n")+"\n\nMatches any word at the beginning of a title. Existing tabs will be quarantined until reverified; active responses, drafts or uploads may be interrupted. You cannot change this list without clearing app data or reinstalling.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Lock permanently") { _,_ -> activateFilter(valid) }.create()
+            setupDialog=confirm
+            confirm.setOnDismissListener { if(setupDialog===confirm)setupDialog=null }
+            confirm.show()
+        }
+    }
+    private fun activateFilter(policy: ConversationFilter.Locked) {
+        if(latestBusy || filter!==ConversationFilter.Open) { notice("Workspace busy; filter not changed");return }
+        // Hide current web content and labels before writing the irreversible lock.
+        host.visibility=View.INVISIBLE
+        tabRow.visibility=View.INVISIBLE
+        (getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)?.hideSoftInputFromWindow(root.windowToken,0)
+        val next=filterStorage.lock(policy)
+        if(next===ConversationFilter.Open) {
+            host.visibility=View.VISIBLE;tabRow.visibility=View.VISIBLE
+            notice("Filter could not be saved");return
+        }
+        switchingManager=true
+        manager.dispose()
+        filter=next
+        approvedRoute=null;approvedTitle=null
+        latestState=null;lastTabSignature=""
+        tabRow.removeAllViews()
+        startManager()
+        switchingManager=false
+        host.visibility=View.VISIBLE;tabRow.visibility=View.VISIBLE
+        latestState?.let { changed(it,latestBusy,latestAvailable) }
+        notice(if(next is ConversationFilter.Locked) "Conversation filter permanently locked" else "Filter could not be verified; access remains blocked")
+    }
+    private fun newTab() {
+        val locked=filter as? ConversationFilter.Locked
+        if(filter===ConversationFilter.Damaged)return
+        if(locked==null) { manager.add();return }
+        if(locked.words.size==1) { manager.addNewChat(locked.words.first());return }
+        AlertDialog.Builder(this).setTitle("New chat prefix")
+            .setSingleChoiceItems(locked.words.toTypedArray(),0) { dialog,index ->
+                dialog.dismiss();manager.addNewChat(locked.words[index])
+            }.setNegativeButton("Cancel",null).show()
     }
     private fun dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
     private fun button(text: String, description: String, action: () -> Unit): Button =
@@ -100,7 +211,7 @@ class MainActivity : Activity(), TabManager.Ui {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 val ime = insets.getInsets(WindowInsets.Type.ime())
                 v.setPadding(bars.left,bars.top,bars.right,maxOf(bars.bottom,ime.bottom))
-                insets
+                WindowInsets.CONSUMED
             }
         }
         val strip = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
@@ -130,27 +241,57 @@ class MainActivity : Activity(), TabManager.Ui {
             }
         }
         strip.addView(tabScroll,LinearLayout.LayoutParams(0,dp(48),1f))
-        plus = button("+","New tab") { manager.add() }
+        plus = button("+","New tab") { newTab() }
         strip.addView(plus,LinearLayout.LayoutParams(dp(48),dp(48)))
+        filterButton=navButton(R.drawable.ic_filter,"","Set permanent conversation filter") { filterDialog() }
+        strip.addView(filterButton,LinearLayout.LayoutParams(dp(48),dp(48)))
         root.addView(strip,LinearLayout.LayoutParams(-1,dp(48)))
         host = FrameLayout(this)
         root.addView(host,LinearLayout.LayoutParams(-1,0,1f))
-        back=button("‹","Back") { manager.go(-1) }
-        forward=button("›","Forward") { manager.go(1) }
-        refresh=button("⟳","Refresh") { manager.refresh() }
-        home=button("⌂","ChatGPT home") { manager.home() }
-        top=button("⇈ Top","Jump to conversation top") { manager.position(PositionTarget.TOP) }
-        saved=button("● Saved","Restore saved conversation position") { manager.position(PositionTarget.SAVED) }
-        bottom=button("⇊ Bottom","Jump to conversation bottom") { manager.position(PositionTarget.BOTTOM) }
+        back=navButton(R.drawable.ic_back,"","Back") { manager.go(-1) }
+        forward=navButton(R.drawable.ic_forward,"","Forward") { manager.go(1) }
+        refresh=navButton(R.drawable.ic_refresh,"","Refresh") { manager.refresh() }
+        home=navButton(R.drawable.ic_home,"","ChatGPT home") { manager.home() }
+        top=navButton(R.drawable.ic_top,"Top","Jump to conversation top") { manager.position(PositionTarget.TOP) }
+        saved=navButton(R.drawable.ic_saved,"Saved","Restore saved conversation position") { manager.position(PositionTarget.SAVED) }
+        bottom=navButton(R.drawable.ic_bottom,"Bottom","Jump to conversation bottom") { manager.position(PositionTarget.BOTTOM) }
         addControls(listOf(back,forward,refresh,home))
+        val divider=View(this).apply { setBackgroundColor(0x44777777) }
+        root.addView(divider,LinearLayout.LayoutParams(-1,dp(1)))
         addControls(listOf(top,saved,bottom))
         setContentView(root)
         applySystemTheme()
         root.requestApplyInsets()
     }
+    private fun setIcon(button: Button,res: Int,label: String) {
+        val icon=getDrawable(res)!!.mutate()
+        icon.setBounds(0,0,dp(24),dp(24))
+        icon.setTintList(button.textColors)
+        button.text=label
+        if(label.isEmpty()) {
+            // Center the actual graphic, rather than a tiny Unicode glyph.
+            button.setCompoundDrawables(null,icon,null,null)
+        } else button.setCompoundDrawablesRelative(icon,null,null,null)
+        button.compoundDrawablePadding=if(label.isEmpty())0 else dp(5)
+    }
+    private fun navButton(res: Int,label: String,description: String,action: ()->Unit): Button =
+        button(label,description,action).apply {
+            gravity=Gravity.CENTER
+            textSize=13f
+            isSingleLine=true
+            setPadding(dp(8),0,dp(8),0)
+            setIcon(this,res,label)
+            val bg=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(7).toFloat()
+                setColor(if(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK==Configuration.UI_MODE_NIGHT_YES) 0xFF303B45.toInt() else 0xFFE7EBEF.toInt())
+            }
+            background=android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33777777),bg,null)
+        }
     private fun addControls(controls: List<Button>) {
         val row = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
-        controls.forEach { row.addView(it,LinearLayout.LayoutParams(0,dp(48),1f)) }
+        controls.forEach {
+            row.addView(it,LinearLayout.LayoutParams(0,dp(48),1f).apply { setMargins(dp(2),0,dp(2),0) })
+        }
         root.addView(row,LinearLayout.LayoutParams(-1,dp(48)))
     }
     private fun applySystemTheme() {
@@ -167,15 +308,22 @@ class MainActivity : Activity(), TabManager.Ui {
         }
     }
     override fun changed(state: BrowserState,busy: Boolean,available: Boolean) {
-        val signature = state.activeId + "|" + state.tabs.joinToString("|") { it.id+":"+it.label }
+        latestState=state;latestBusy=busy;latestAvailable=available
+        val labels=state.tabs.mapIndexed { i,tab ->
+            if(filter===ConversationFilter.Open) tab.label
+            else if(tab.id==state.activeId && tab.route==approvedRoute) approvedTitle ?: "ChatGPT"
+            else "Tab ${i+1}"
+        }
+        val signature = state.activeId + "|" + state.tabs.mapIndexed { i,t -> t.id+":"+labels[i] }.joinToString("|")
         if (signature!=lastTabSignature) {
             lastTabSignature=signature
             tabRow.removeAllViews()
             var activeView: View? = null
-            state.tabs.forEach { tab ->
+            state.tabs.forEachIndexed { index,tab ->
+                val label=labels[index]
                 val selected = tab.id==state.activeId
                 val row = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
-                val title = button(tab.label,"Tab: ${tab.label}${if (selected) ", selected" else ""}") { manager.select(tab.id) }
+                val title = button(label,"Tab: ${label}${if (selected) ", selected" else ""}") { manager.select(tab.id) }
                 title.maxWidth=dp(160); title.isSingleLine=true; title.ellipsize=TextUtils.TruncateAt.END
                 title.isSelected=selected
                 if (selected) {
@@ -183,10 +331,10 @@ class MainActivity : Activity(), TabManager.Ui {
                     title.setBackgroundColor(if (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
                         0xFF333333.toInt() else 0xFFE4E4E4.toInt())
                 }
-                val close = button("×","Close ${tab.label}") { manager.closeTab(tab.id) }
+                val close = button("×","Close ${label}") { manager.closeTab(tab.id) }
                 row.addView(title,LinearLayout.LayoutParams(-2,dp(48)))
                 row.addView(close,LinearLayout.LayoutParams(dp(48),dp(48)))
-                enableRenameAndDrag(title,tab)
+                enableRenameAndDrag(title,if(filter===ConversationFilter.Open) tab else tab.copy(title=label,customTitle=null))
                 tabRow.addView(row,LinearLayout.LayoutParams(-2,dp(48)))
                 if(selected) activeView=row
             }
@@ -202,7 +350,9 @@ class MainActivity : Activity(), TabManager.Ui {
             val row=tabRow.getChildAt(i) as LinearLayout
             for(j in 0 until row.childCount) row.getChildAt(j).isEnabled=!busy
         }
-        plus.isEnabled=!busy
+        plus.isEnabled=!busy&&filter!==ConversationFilter.Damaged
+        filterButton.isEnabled=!busy
+        listOf(back,forward,refresh,home,top,saved,bottom).forEach { it.alpha=1f }
         back.isEnabled=!busy&&available&&state.active.cursor>0
         forward.isEnabled=!busy&&available&&state.active.cursor<state.active.history.lastIndex
         refresh.isEnabled=!busy
@@ -210,6 +360,21 @@ class MainActivity : Activity(), TabManager.Ui {
         top.isEnabled=!busy&&available
         bottom.isEnabled=!busy&&available
         saved.isEnabled=!busy&&available&&state.active.positions.containsKey(state.active.route)
+        if(filter!==ConversationFilter.Open) {
+            val verified=approvedRoute==state.active.route
+            top.isEnabled=top.isEnabled&&verified
+            bottom.isEnabled=bottom.isEnabled&&verified
+            saved.isEnabled=saved.isEnabled&&verified
+        }
+        listOf(back,forward,refresh,home,top,saved,bottom).forEach { it.alpha=if(it.isEnabled)1f else .38f }
+        if(saved.isEnabled) {
+            saved.backgroundTintList=android.content.res.ColorStateList.valueOf(0xFF1769C5.toInt())
+            saved.setTextColor(Color.WHITE)
+        } else {
+            saved.backgroundTintList=null
+            saved.setTextColor(if(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK==Configuration.UI_MODE_NIGHT_YES) Color.WHITE else Color.BLACK)
+        }
+        setIcon(saved,R.drawable.ic_saved,"Saved")
     }
     private fun enableRenameAndDrag(title: Button,tab: TabState) {
         var held=false
@@ -244,6 +409,7 @@ class MainActivity : Activity(), TabManager.Ui {
         }
     }
     private fun rename(tab: TabState) {
+        if(filter!==ConversationFilter.Open) { notice("Filtered tabs use verified website titles");return }
         val field=EditText(this).apply {
             isSingleLine=true; filters=arrayOf(InputFilter.LengthFilter(120)); setText(tab.label); selectAll()
         }
@@ -268,6 +434,7 @@ class MainActivity : Activity(), TabManager.Ui {
     override fun onDestroy() {
         stopDragEdge()
         confirmation?.dismiss(); confirmation=null
+        setupDialog?.dismiss();setupDialog=null
         if(::manager.isInitialized) manager.dispose()
         lastNotice?.cancel()
         super.onDestroy()

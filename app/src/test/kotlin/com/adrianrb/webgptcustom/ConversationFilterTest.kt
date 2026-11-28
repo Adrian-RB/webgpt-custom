@@ -1,0 +1,35 @@
+package com.adrianrb.webgptcustom
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class ConversationFilterTest {
+    @Test fun multipleWholeWordPrefixes() {
+        val filter=ConversationFilter.validate(listOf(" TCG ","Forge","WebGPT"))!!
+        listOf("TCG","tcg - Scanner","FORGE Development","WebGPT: Design","tcg—Review").forEach { assertTrue(it,filter.matches(it)) }
+        listOf("TCGtesting","My TCG chat","TCG2","forgework","Other","TCG\u0301rest").forEach { assertFalse(it,filter.matches(it)) }
+    }
+    @Test fun unicodeAndValidation() {
+        val filter=ConversationFilter.validate(listOf("ＦＯＲＧＥ","École","𐐀"))!!
+        assertTrue(filter.matches("forge - Engine"))
+        assertTrue(filter.matches("E\u0301COLE: Test"))
+        assertTrue(filter.matches("𐐨 - Test"))
+        assertNull(ConversationFilter.validate(emptyList()))
+        assertNull(ConversationFilter.validate(listOf("TCG","tcg")))
+        assertNull(ConversationFilter.validate(listOf("a b")))
+        assertNull(ConversationFilter.validate(listOf(" ")))
+        assertNull(ConversationFilter.validate(listOf("-")))
+    }
+    @Test fun deniedRouteRemovedFromAllMetadata() {
+        val route="https://chatgpt.com/c/denied"
+        val allowed="https://chatgpt.com/c/allowed"
+        val p=Position(null,0.0,0.0,15.0,.2,1)
+        val tab=TabState().visit(route,"Other title").savePosition(route,p).visit(allowed,"TCG")
+        val clean=tab.withoutRoute(route)
+        assertEquals(allowed,clean.route)
+        assertFalse(clean.history.contains(route))
+        assertFalse(clean.positions.containsKey(route))
+        assertNull(clean.customTitle)
+        assertEquals(SecurityPolicy.HOME,TabState(history=listOf(route)).withoutRoute(route).route)
+    }
+}

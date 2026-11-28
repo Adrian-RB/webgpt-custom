@@ -70,6 +70,12 @@ class TabManager(
                         restoreSaved(false)
                     }
                 }
+                override fun restrictedRoute(route: String) {
+                    if(disposed || gen!=generation || id!=state.activeId) return
+                    pendingNavigation=null
+                    val next=state.copy(tabs=state.tabs.map { it.withoutRoute(route) })
+                    save(next,false)
+                }
                 override fun navigationFailed() {
                     if (disposed || gen!=generation || id!=state.activeId) return
                     pendingNavigation = null
@@ -283,6 +289,12 @@ class TabManager(
     fun add(url: String = SecurityPolicy.HOME) {
         val route = SecurityPolicy.route(url) ?: return
         checkpoint(true) { switchTo(state.add(TabState(history=listOf(route)))) }
+    }
+    fun addNewChat(prefix: String) {
+        checkpoint(true) {
+            switchTo(state.add())
+            engine?.prepareNewChat(prefix)
+        }
     }
     fun closeTab(id: String) {
         if (busy || disposed || state.tabs.none { it.id==id }) return

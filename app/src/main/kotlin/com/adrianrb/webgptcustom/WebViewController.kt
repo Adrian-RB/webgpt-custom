@@ -84,7 +84,7 @@ class WebViewController(
             projectRows?.removeAllViews()
             for(p in projects)projectRows?.addView(android.widget.Button(activity).apply {
                 text=p.name;isAllCaps=false;gravity=android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
-                minHeight=dp(48);setOnClickListener { if(!closed&&foreground&&rawRoute()==SecurityPolicy.HOME&&landingProjects.contains(p)&&SystemClock.uptimeMillis()-lastVerifiedAt<=1500L) navigate(p.route) else events.notice("Project list expired. Refresh and retry.") }
+                minHeight=dp(48);setOnClickListener { if(!closed&&this@WebViewController.foreground&&rawRoute()==SecurityPolicy.HOME&&landingProjects.contains(p)&&SystemClock.uptimeMillis()-lastVerifiedAt<=1500L) navigate(p.route) else events.notice("Project list expired. Refresh and retry.") }
             })
         }
     }

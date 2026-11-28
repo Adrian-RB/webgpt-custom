@@ -31,6 +31,7 @@ class TabManager(
     private var confirming = false
     private var backgroundEpoch = 0L
     private var restoreRequest = 0L
+    private val revokedRoutes=mutableSetOf<String>()
     private data class PendingNavigation(val requested: TabState, val original: TabState)
     private var pendingNavigation: PendingNavigation? = null
 
@@ -62,6 +63,7 @@ class TabManager(
                 override fun routeChanged(route: String, title: String?) {
                     if (disposed || gen!=generation || id!=state.activeId ||
                         (engine!=null && engine?.currentRoute()!=route)) return
+                    revokedRoutes.remove(route) // a new adapter verification may re-admit a renamed chat
                     val before = state.active
                     val after = reconcileRoute(before,route,title)
                     if (after!=before) save(state.replace(after),false)
@@ -72,13 +74,16 @@ class TabManager(
                 }
                 override fun restrictedRoute(route: String) {
                     if(disposed || gen!=generation || id!=state.activeId) return
+                    revokedRoutes.add(route)
                     pendingNavigation=null
                     restoreRequest++
                     backgroundEpoch++
                     // Capture callbacks cannot repopulate a revoked route.
-                    if(confirming) { ui.dismissConfirmation();confirming=false;busy=false;operation++ }
+                    val interrupted=confirming
+                    if(interrupted) { ui.dismissConfirmation();confirming=false;busy=false;operation++ }
                     val next=state.copy(tabs=state.tabs.map { it.withoutRoute(route) })
                     save(next,false)
+                    if(interrupted) idle()
                 }
                 override fun navigationFailed() {
                     if (disposed || gen!=generation || id!=state.activeId) return
@@ -156,6 +161,7 @@ class TabManager(
     private fun snapshotState(e: BrowserEngine?, snapshot: PageSnapshot?): BrowserState {
         val live = e?.currentRoute()
         val route = SecurityPolicy.route(live ?: e?.checkpointRoute()) ?: return state
+        if(route in revokedRoutes)return state
         // Do not consume a pending navigation using the previous committed page.
         var tab = if (live!=null) reconcileRoute(state.active,route,null) else state.active.visit(route)
         if (live==route && snapshot?.route == route && snapshot.position != null) {

@@ -50,7 +50,7 @@ class FilterStorage(context: Context) {
         fun decode(raw: String): ConversationFilter {
             return try {
                 val json=JSONObject(raw)
-                require(json.getInt("version")==1 && json.getBoolean("locked"))
+                require(json.opt("version")==1 && json.opt("locked")==true)
                 val a=json.getJSONArray("words")
                 require(a.length() in 1..64)
                 val words=(0 until a.length()).map { a.get(it) as String }

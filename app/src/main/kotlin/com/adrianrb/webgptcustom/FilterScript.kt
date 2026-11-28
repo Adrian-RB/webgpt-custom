@@ -10,7 +10,7 @@ object FilterScript {
         (function(){try{
         const words=${JSONArray(policy.words)};
         const newPrefix=${JSONObject.quote(prefix ?: "")};
-        const normal=s=>String(s||'').normalize('NFKC').trim().toLowerCase();
+        const normal=s=>String(s||'').normalize('NFKC').replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu,'').toLowerCase();
         const match=s=>{const t=normal(s);return words.some(w=>t.startsWith(w)&&
           (t.length===w.length||!/[\p{L}\p{N}\p{M}]/u.test(Array.from(t.slice(w.length))[0])));};
         const routeOf=url=>{try{const u=new URL(url,location.href);
@@ -19,7 +19,7 @@ object FilterScript {
           return /^\/(?:c\/[A-Za-z0-9_-]+|g\/[A-Za-z0-9_-]+\/c\/[A-Za-z0-9_-]+|share\/[A-Za-z0-9_-]+)$/.test(p)?'https://chatgpt.com'+p:null;
         }catch(e){return null;}};
         const current=routeOf(location.href);
-        const home=['chatgpt.com','www.chatgpt.com'].includes(location.hostname)&&location.pathname==='/';
+        const home=['chatgpt.com','www.chatgpt.com'].includes(location.hostname)&&location.pathname==='/'&&!location.search&&!location.hash;
         const titleOf=a=>{
           // A title-bearing history label is different from a search excerpt.
           const label=a.querySelector('[data-testid="conversation-title"],span[dir="auto"],div.truncate,span.truncate');
@@ -29,7 +29,7 @@ object FilterScript {
         const styleId='webgpt-local-prefix-policy';
         let style=document.getElementById(styleId);
         if(!style){style=document.createElement('style');style.id=styleId;document.head.appendChild(style);}
-        const css='a[href*="/c/"]:not([data-wg-prefix-allowed="1"]),a[href*="/share/"]:not([data-wg-prefix-allowed="1"]){display:none!important} html[data-wg-main-blocked] main,html[data-wg-main-blocked] [role="main"]{visibility:hidden!important} [data-wg-hidden-surface]{display:none!important}';
+        const css='a[href*="/c/"]:not([data-wg-prefix-allowed="1"]),a[href*="/share/"]:not([data-wg-prefix-allowed="1"]){display:none!important} html[data-wg-main-blocked] main,html[data-wg-main-blocked] [role="main"]{visibility:hidden!important} [data-wg-hidden-surface],[data-testid*="search-dialog"],[data-testid*="search-modal"]{display:none!important}';
         if(style.textContent!==css)style.textContent=css;
         // Trust only a user action on the known home composer, and expire it.
         // A new document, explicit history link click or other route invalidates the intent.
@@ -97,7 +97,7 @@ object FilterScript {
             if(unsafe)surface.setAttribute('data-wg-hidden-surface','1');
           }
           const main=document.querySelector('main,[role="main"]');
-          const safeHome=location.pathname==='/'&&!!main&&!main.querySelector('[data-message-id],[data-testid^="conversation-turn-"]')&&
+          const safeHome=location.pathname==='/'&&!location.search&&!location.hash&&!!main&&!main.querySelector('[data-message-id],[data-testid^="conversation-turn-"]')&&
             (!!main.querySelector('#prompt-textarea,[data-testid="prompt-textarea"]')||!!document.querySelector('[data-testid="login-button"]'));
           const headers=Array.from(document.querySelectorAll('header [data-testid="conversation-title"]'));
           if(active&&headers.length===1) {

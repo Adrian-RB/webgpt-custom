@@ -20,13 +20,26 @@ class ConversationFilterTest {
         assertNull(ConversationFilter.validate(listOf(" ")))
         assertNull(ConversationFilter.validate(listOf("-")))
     }
+    @Test fun newEvidenceMustBeStableAndRouteBound() {
+        val gate=FilterEvidenceGate()
+        assertFalse(gate.observe("a","TCG",1,100))
+        assertFalse(gate.observe("a","TCG",1,150))
+        assertTrue(gate.observe("a","TCG",1,300))
+        assertFalse(gate.observe("b","TCG",1,400))
+        assertFalse(gate.observe("b","TCG",2,700))
+        assertFalse(gate.observe("b","Forge",2,1000))
+        assertTrue(gate.observe("b","Forge",2,1250))
+        gate.reset()
+        assertFalse(gate.observe("b","Forge",2,1500))
+    }
     @Test fun policyCodecFailsClosed() {
         val policy=ConversationFilter.validate(listOf("tcg","forge"))!!
         assertEquals(policy,FilterStorage.decode(FilterStorage.encode(policy)))
         listOf("{}", "{", """{"version":1,"locked":false,"words":["tcg"]}""",
             """{"version":1,"locked":true,"words":["tcg","tcg"]}""",
             """{"version":1,"locked":true,"words":[17]}""",
-            """{"version":1,"locked":true,"words":["TCG"]}""").forEach {
+            """{"version":1,"locked":true,"words":["TCG"]}""",
+            """{"version":"1","locked":"true","words":["tcg"]}""").forEach {
             assertSame(ConversationFilter.Damaged,FilterStorage.decode(it))
         }
     }

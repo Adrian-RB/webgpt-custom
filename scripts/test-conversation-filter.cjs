@@ -35,6 +35,7 @@ result=run();assert.equal(result.title,'Forge - Engine');assert.equal(root.attrs
 headers=[];location.href='https://chatgpt.com/';location.pathname='/';hasMessages=false;
 assert.equal(run().home,true);
 hasComposer=false;assert.equal(run().home,false);hasComposer=true;
+location.search='?q=other';assert.equal(run().home,false);location.search='';
 hasMessages=true;assert.equal(run().home,false);assert.equal(root.attrs['data-wg-main-blocked'],'1');
 location.href='https://chatgpt.com/g/project';location.pathname='/g/project';
 assert.equal(run().route,'');assert.equal(root.attrs['data-wg-main-blocked'],'1');

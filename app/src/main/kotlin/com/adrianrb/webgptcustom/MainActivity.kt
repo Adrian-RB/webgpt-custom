@@ -21,6 +21,8 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Toast
 
@@ -32,7 +34,7 @@ class MainActivity : Activity(), TabManager.Ui {
     private lateinit var tabScroll: HorizontalScrollView
     private lateinit var tabRow: LinearLayout
     private lateinit var plus: Button
-    private lateinit var filterButton: Button
+    private lateinit var filterButton: ImageButton
     private lateinit var filterStorage: FilterStorage
     private var filter: ConversationFilter=ConversationFilter.Open
     private var approvedRoute: String?=null
@@ -42,10 +44,10 @@ class MainActivity : Activity(), TabManager.Ui {
     private var latestAvailable=false
     private var switchingManager=false
     private var setupDialog: AlertDialog?=null
-    private lateinit var back: Button
-    private lateinit var forward: Button
-    private lateinit var refresh: Button
-    private lateinit var home: Button
+    private lateinit var back: ImageButton
+    private lateinit var forward: ImageButton
+    private lateinit var refresh: ImageButton
+    private lateinit var home: ImageButton
     private lateinit var top: Button
     private lateinit var saved: Button
     private lateinit var bottom: Button
@@ -100,7 +102,7 @@ class MainActivity : Activity(), TabManager.Ui {
         val label=if(locked) "Locked conversation filter" else "Set permanent conversation filter"
         filterButton.contentDescription=label
         if(Build.VERSION.SDK_INT>=26) filterButton.tooltipText=label
-        setIcon(filterButton,if(locked) R.drawable.ic_filter_locked else R.drawable.ic_filter,"")
+        filterButton.setImageResource(if(locked) R.drawable.ic_filter_locked else R.drawable.ic_filter)
     }
     private fun filterDialog() {
         if(latestBusy || switchingManager) return
@@ -243,15 +245,15 @@ class MainActivity : Activity(), TabManager.Ui {
         strip.addView(tabScroll,LinearLayout.LayoutParams(0,dp(48),1f))
         plus = button("+","New tab") { newTab() }
         strip.addView(plus,LinearLayout.LayoutParams(dp(48),dp(48)))
-        filterButton=navButton(R.drawable.ic_filter,"","Set permanent conversation filter") { filterDialog() }
+        filterButton=iconButton(R.drawable.ic_filter,"Set permanent conversation filter") { filterDialog() }
         strip.addView(filterButton,LinearLayout.LayoutParams(dp(48),dp(48)))
         root.addView(strip,LinearLayout.LayoutParams(-1,dp(48)))
         host = FrameLayout(this)
         root.addView(host,LinearLayout.LayoutParams(-1,0,1f))
-        back=navButton(R.drawable.ic_back,"","Back") { manager.go(-1) }
-        forward=navButton(R.drawable.ic_forward,"","Forward") { manager.go(1) }
-        refresh=navButton(R.drawable.ic_refresh,"","Refresh") { manager.refresh() }
-        home=navButton(R.drawable.ic_home,"","ChatGPT home") { manager.home() }
+        back=iconButton(R.drawable.ic_back,"Back") { manager.go(-1) }
+        forward=iconButton(R.drawable.ic_forward,"Forward") { manager.go(1) }
+        refresh=iconButton(R.drawable.ic_refresh,"Refresh") { manager.refresh() }
+        home=iconButton(R.drawable.ic_home,"ChatGPT home") { manager.home() }
         top=navButton(R.drawable.ic_top,"Top","Jump to conversation top") { manager.position(PositionTarget.TOP) }
         saved=navButton(R.drawable.ic_saved,"Saved","Restore saved conversation position") { manager.position(PositionTarget.SAVED) }
         bottom=navButton(R.drawable.ic_bottom,"Bottom","Jump to conversation bottom") { manager.position(PositionTarget.BOTTOM) }
@@ -263,6 +265,27 @@ class MainActivity : Activity(), TabManager.Ui {
         applySystemTheme()
         root.requestApplyInsets()
     }
+    private fun controlBackground(): android.graphics.drawable.Drawable {
+        val bg=android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius=dp(7).toFloat()
+            setColor(if(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK==Configuration.UI_MODE_NIGHT_YES) 0xFF303B45.toInt() else 0xFFE7EBEF.toInt())
+        }
+        return android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33777777),bg,null)
+    }
+    private fun iconButton(res:Int,description:String,action:()->Unit):ImageButton =
+        ImageButton(this).apply {
+            contentDescription=description
+            scaleType=ImageView.ScaleType.CENTER
+            setPadding(0,0,0,0)
+            minimumWidth=0
+            minimumHeight=dp(48)
+            setImageResource(res)
+            imageTintList=android.content.res.ColorStateList.valueOf(
+                if(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK==Configuration.UI_MODE_NIGHT_YES) Color.WHITE else Color.BLACK)
+            background=controlBackground()
+            if(Build.VERSION.SDK_INT>=26)tooltipText=description
+            setOnClickListener { action() }
+        }
     private fun setIcon(button: Button,res: Int,label: String) {
         val icon=getDrawable(res)!!.mutate()
         icon.setBounds(0,0,dp(24),dp(24))
@@ -281,13 +304,9 @@ class MainActivity : Activity(), TabManager.Ui {
             isSingleLine=true
             setPadding(dp(8),0,dp(8),0)
             setIcon(this,res,label)
-            val bg=android.graphics.drawable.GradientDrawable().apply {
-                cornerRadius=dp(7).toFloat()
-                setColor(if(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK==Configuration.UI_MODE_NIGHT_YES) 0xFF303B45.toInt() else 0xFFE7EBEF.toInt())
-            }
-            background=android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33777777),bg,null)
+            background=controlBackground()
         }
-    private fun addControls(controls: List<Button>) {
+    private fun addControls(controls: List<View>) {
         val row = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
         controls.forEach {
             row.addView(it,LinearLayout.LayoutParams(0,dp(48),1f).apply { setMargins(dp(2),0,dp(2),0) })
@@ -352,6 +371,7 @@ class MainActivity : Activity(), TabManager.Ui {
         }
         plus.isEnabled=!busy&&filter!==ConversationFilter.Damaged
         filterButton.isEnabled=!busy
+        filterButton.alpha=if(filterButton.isEnabled)1f else .38f
         listOf(back,forward,refresh,home,top,saved,bottom).forEach { it.alpha=1f }
         back.isEnabled=!busy&&available&&state.active.cursor>0
         forward.isEnabled=!busy&&available&&state.active.cursor<state.active.history.lastIndex

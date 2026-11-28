@@ -72,6 +72,7 @@ class WebViewController(
     private var filterDeadline = 0L
     private var lastVerifiedAt = 0L
     private var lastFilterDocumentTitle: String? = null
+    private val evidenceGate=FilterEvidenceGate()
     private var renameConfirmation: AlertDialog? = null
     private var filterAuth = false
     private var filterDeniedRoute: String? = null
@@ -86,6 +87,13 @@ class WebViewController(
         if(invalidate) { filterRequest++; filterPending=false; filterDeadline=0L; candidateRename=null; renameButton?.visibility=android.view.View.GONE; renameConfirmation?.dismiss();renameConfirmation=null }
         val hadVisible=filterRoute!=null || filterAuth
         filterRoute=null; filterTitle=null; filterAuth=false; lastVerifiedAt=0L
+        if(invalidate) evidenceGate.reset()
+        if(hadVisible) {
+            view?.clearFocus()
+            cover?.requestFocus()
+            (activity.getSystemService(Activity.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                ?.hideSoftInputFromWindow(container.windowToken,0)
+        }
         view?.alpha=0f
         view?.importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         coverText?.text=message
@@ -128,13 +136,13 @@ class WebViewController(
             visibility=android.view.View.GONE
             setOnClickListener {
                 val candidate=candidateRename ?: return@setOnClickListener
-                if(rawRoute()!=candidate.first || closed || loading || !foreground)return@setOnClickListener
+                if(rawRoute()!=candidate.first || closed || loading || !this@WebViewController.foreground)return@setOnClickListener
                 renameConfirmation?.dismiss()
                 renameConfirmation=AlertDialog.Builder(activity).setTitle("Apply selected prefix?")
                     .setMessage("Only continue if you just created this chat. This attempts to rename that new conversation on ChatGPT. Existing conversations must not be renamed by the filter.")
                     .setNegativeButton("Cancel",null)
                     .setPositiveButton("Apply") { _,_ ->
-                        if(candidateRename==candidate && rawRoute()==candidate.first && !closed && !loading && foreground) {
+                        if(candidateRename==candidate && rawRoute()==candidate.first && !closed && !loading && this@WebViewController.foreground) {
                             renameAttempted=candidate.first;candidateRename=null
                             renameButton?.visibility=android.view.View.GONE
                             view?.evaluateJavascript(FilterScript.tryRenameNew(candidate.first,candidate.second,candidate.third)) { result ->
@@ -169,6 +177,7 @@ class WebViewController(
         val url=w.url
         val route=rawRoute()
         if(authPage(url)) {
+            evidenceGate.reset()
             if(!filterAuth) revealFiltered(null,null,true)
             return
         }
@@ -178,7 +187,7 @@ class WebViewController(
             return
         }
         if(filterRoute!=route) {
-            if(filterRoute!=null || filterAuth) { documentEpoch++;cancelPending() }
+            if(filterRoute!=null || filterAuth) { documentEpoch++;cancelPending();evidenceGate.reset() }
             // Preserve in-flight inspections of the same document.
             hideFiltered("Checking conversation access…",false)
         }
@@ -201,6 +210,13 @@ class WebViewController(
             val title=o?.optString("title").orEmpty()
             val verified=o!=null && o.optString("route")==route && o.optBoolean("ready") &&
                 (if(route==SecurityPolicy.HOME) o.optBoolean("home") else title.isNotBlank()&&policy.matches(title))
+            val evidenceTime=SystemClock.uptimeMillis()
+            val stable=if(verified) evidenceGate.observe(route,title,epoch,evidenceTime) else { evidenceGate.reset();false }
+            if(verified && !stable) {
+                // A new route needs two agreeing observations before its native cover is removed.
+                if(filterRoute!=route || filterTitle!=title.takeIf { route!=SecurityPolicy.HOME }) hideFiltered("Verifying conversation title…",false)
+                return@evaluateJavascript
+            }
             if(verified) {
                 filterDeniedRoute=null
                 if(route!=SecurityPolicy.HOME) creationPrefix=null
@@ -211,7 +227,7 @@ class WebViewController(
             } else {
                 if(filterRoute!=null) { documentEpoch++;cancelPending();cancelRestore() }
                 candidateRename=null;renameButton?.visibility=android.view.View.GONE
-                hideFiltered("Conversation unavailable: its title has not been verified against the locked filter.",false)
+                hideFiltered(if(renameAttempted==route) "Title still unverified. If prefix assignment failed, rename the new chat in ChatGPT outside this app and refresh." else "Conversation unavailable: its title has not been verified against the locked filter.",false)
                 if(o!=null && o.optString("route")==route && route!=SecurityPolicy.HOME && title.isNotBlank() && !policy.matches(title)) {
                     val prefix=creationPrefix
                     if(prefix!=null && o.optBoolean("newChat") && renameAttempted!=route) {

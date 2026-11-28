@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="384" height="832" viewBox="0 0 384 832" role="img" aria-label="WebGPT Custom compact navigation layout schematic">
+<rect width="384" height="832" fill="#f7f7f7"/>
+<g font-family="sans-serif" font-size="12" fill="#e9eef3">
+<rect width="384" height="24" fill="#182530"/><text x="12" y="16">10:24</text><text x="330" y="16">92%</text>
+<rect y="24" width="384" height="48" fill="#182530"/>
+<rect x="5" y="29" width="145" height="38" rx="6" fill="#344552"/><text x="15" y="53" font-size="13">Conversation 1</text><text x="131" y="53">×</text>
+<text x="162" y="53" font-size="13">Conversation 2</text><text x="280" y="53">×</text><text x="352" y="54" font-size="24">+</text>
+</g>
+<g font-family="sans-serif" fill="#151515">
+<text x="16" y="99" font-size="17">ChatGPT</text>
+<rect x="133" y="125" width="234" height="60" rx="14" fill="#eaeaea"/><text x="147" y="149" font-size="14">Keep the conversation area</text><text x="147" y="169" font-size="14">as large as possible.</text>
+<text x="17" y="218" font-size="14">The webpage occupies the remaining space.</text>
+<text x="17" y="242" font-size="14">No extra native title or address bar.</text>
+<rect x="8" y="656" width="368" height="44" rx="22" fill="#ffffff" stroke="#c9c9c9"/>
+<text x="25" y="683" fill="#777" font-size="14">+    Message ChatGPT</text><circle cx="348" cy="678" r="15" fill="#222"/><path d="M348 687V669m-6 6 6-6 6 6" stroke="white" fill="none" stroke-width="2"/>
+</g>
+<rect y="704" width="384" height="96" fill="#182530"/>
+<g fill="#2c3b48" stroke="#465664" stroke-width="0.8"><rect x="4" y="708" width="90" height="40" rx="8"/><rect x="99" y="708" width="90" height="40" rx="8"/><rect x="194" y="708" width="90" height="40" rx="8"/><rect x="289" y="708" width="91" height="40" rx="8"/><rect x="4" y="756" width="123" height="40" rx="8"/><rect x="132" y="756" width="120" height="40" rx="8" fill="#1769c5"/><rect x="257" y="756" width="123" height="40" rx="8"/></g>
+<path d="M4 752H380" stroke="#5b6975" stroke-width=".8"/>
+<g stroke="#f0f4f8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none">
+<path d="M62 728H36m11-11-11 11 11 11"/>
+<path d="M132 728h26m-11-11 11 11-11 11" opacity=".4"/>
+<path d="M250 718a12 12 0 1 0 1 16m-1-22v8h-8"/>
+<path d="m323 726 12-11 12 11v14h-8v-9h-8v9h-8z"/>
+<path d="m22 777 7-7 7 7m-14 7 7-7 7 7"/>
+<path d="M151 766h13v19l-6.5-4-6.5 4z"/>
+<path d="m270 770 7 7 7-7m-14 7 7 7 7-7"/>
+</g>
+<g fill="#f0f4f8" font-family="sans-serif" font-size="14"><text x="45" y="781">Top</text><text x="174" y="781">Saved</text><text x="295" y="781">Bottom</text></g>
+<rect y="800" width="384" height="32" fill="#111"/><rect x="147" y="818" width="90" height="4" rx="2" fill="#c7c7c7"/>
+</svg>

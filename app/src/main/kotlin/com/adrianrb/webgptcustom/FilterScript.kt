@@ -29,7 +29,7 @@ object FilterScript {
         const styleId='webgpt-local-prefix-policy';
         let style=document.getElementById(styleId);
         if(!style){style=document.createElement('style');style.id=styleId;document.head.appendChild(style);}
-        const css='a[href*="/c/"]:not([data-wg-prefix-allowed="1"]),a[href*="/share/"]:not([data-wg-prefix-allowed="1"]){display:none!important} html[data-wg-main-blocked] main,html[data-wg-main-blocked] [role="main"]{visibility:hidden!important} [data-wg-hidden-surface],[data-testid*="search-dialog"],[data-testid*="search-modal"]{display:none!important}';
+        const css='a[href*="/c/"]:not([data-wg-prefix-allowed="1"]),a[href*="/share/"]:not([data-wg-prefix-allowed="1"]){display:none!important} html[data-wg-main-blocked] main,html[data-wg-main-blocked] [role="main"]{visibility:hidden!important} [data-wg-hidden-surface],[data-testid="history-item"]:not([data-wg-row-approved="1"]),[data-testid="conversation-item"]:not([data-wg-row-approved="1"]),[data-testid*="search-dialog"],[data-testid*="search-modal"]{display:none!important}';
         if(style.textContent!==css)style.textContent=css;
         // Trust only a user action on the known home composer, and expire it.
         // A new document, explicit history link click or other route invalidates the intent.
@@ -39,7 +39,11 @@ object FilterScript {
           document.addEventListener('click',e=>{
             if(!e.isTrusted)return;
             const a=e.target.closest&&e.target.closest('a[href]');
-            if(a&&routeOf(a.href)){tracker.armed=false;tracker.candidate=null;return;}
+            if(a&&routeOf(a.href)){
+              tracker.armed=false;tracker.candidate=null;
+              if(a.getAttribute('data-wg-prefix-allowed')!=='1'){e.preventDefault();e.stopImmediatePropagation();}
+              return;
+            }
             const button=e.target.closest&&e.target.closest('button[data-testid="send-button"]');
             if(button&&location.pathname==='/'&&tracker.prefix&&button.closest('main,[role="main"]')){
               tracker.known=Array.from(document.querySelectorAll('nav a[href],aside a[href]')).map(a=>routeOf(a.href)).filter(Boolean);
@@ -55,7 +59,10 @@ object FilterScript {
           },true);
         }
         const tracker=window.__wgNewTracker;
-        if(home)tracker.prefix=newPrefix;
+        if(home) {
+          if(tracker.candidate){tracker.armed=false;tracker.candidate=null;}
+          tracker.prefix=newPrefix;
+        }
         if(current&&tracker.armed&&!tracker.known.includes(current)&&Date.now()<tracker.until&&!tracker.candidate)
           tracker.candidate=current;
         if(Date.now()>=tracker.until||(!home&&tracker.candidate!==current))tracker.armed=false;
@@ -87,8 +94,12 @@ object FilterScript {
           // A conversation row with no single supported route/title is unverifiable.
           for(const row of document.querySelectorAll('[data-testid="history-item"],[data-testid="conversation-item"]')){
             const links=Array.from(row.querySelectorAll('a[href]')).filter(a=>routeOf(a.href));
-            if(links.length!==1||links[0].getAttribute('data-wg-prefix-allowed')!=='1')
+            if(links.length===1&&links[0].getAttribute('data-wg-prefix-allowed')==='1')
+              row.setAttribute('data-wg-row-approved','1');
+            else {
+              row.removeAttribute('data-wg-row-approved');
               row.setAttribute('data-wg-hidden-surface','1');
+            }
           }
           // Search results can contain body snippets and non-link controls.
           // Hide identifiable unsupported dialogs rather than trust excerpt text.

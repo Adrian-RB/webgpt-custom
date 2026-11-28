@@ -74,9 +74,13 @@ class WebViewController(
     private var lastFilterDocumentTitle: String? = null
     private val evidenceGate=FilterEvidenceGate()
     private var renameConfirmation: AlertDialog? = null
+    private data class DeferredActivity(val code:Int,val result:Int,val data:Intent?)
+    private var deferredActivity: DeferredActivity? = null
+    private var deferredPermission: Pair<Int,IntArray>? = null
+    private var deferredUntil=0L
     private var filterAuth = false
     private var filterDeniedRoute: String? = null
-    private var creationPrefix: String? = null
+    private var creationPrefix: String? = (filter as? ConversationFilter.Locked)?.words?.firstOrNull()
     private var renameAttempted: String? = null
     private var candidateRename: Triple<String,String,String>? = null
     private var renameButton: android.widget.Button? = null
@@ -176,6 +180,12 @@ class WebViewController(
         if(policy==null) { hideFiltered("Filter configuration is unreadable. Reset app data to recover.");return }
         val url=w.url
         val route=rawRoute()
+        val pendingDoc=picker?.request ?: downloadPicker?.request
+        if((pendingDoc!=null && !pendingDoc.matches(pendingDoc.code,route,documentEpoch)) ||
+            (permission!=null && (permissionEpoch!=documentEpoch || permissionRoute!=route))) cancelPending()
+        if((deferredActivity!=null || deferredPermission!=null) && SystemClock.uptimeMillis()>=deferredUntil)
+            cancelPending()
+        if(route==SecurityPolicy.HOME && creationPrefix==null) creationPrefix=policy.words.first()
         if(authPage(url)) {
             evidenceGate.reset()
             if(!filterAuth) revealFiltered(null,null,true)
@@ -224,6 +234,7 @@ class WebViewController(
                 revealFiltered(route,if(route==SecurityPolicy.HOME) null else title)
                 publishApprovedRoute(route,if(route==SecurityPolicy.HOME) "ChatGPT" else title)
                 if(fresh) events.routeChanged(route,if(route==SecurityPolicy.HOME) "ChatGPT" else title)
+                deliverDeferredResults()
             } else {
                 if(filterRoute!=null) { documentEpoch++;cancelPending();cancelRestore() }
                 candidateRename=null;renameButton?.visibility=android.view.View.GONE
@@ -235,6 +246,7 @@ class WebViewController(
                         renameButton?.visibility=android.view.View.VISIBLE
                         coverText?.text="New chat title does not yet match. Apply the selected prefix, or return to filtered home."
                     } else if(filterDeniedRoute!=route && renameAttempted!=route) {
+                        cancelPending()
                         filterDeniedRoute=route
                         events.restrictedRoute(route)
                     }
@@ -512,6 +524,10 @@ class WebViewController(
     override fun navigate(url: String) {
         if (closed || securityBlocked || !SecurityPolicy.internal(url)) return
         if(filter===ConversationFilter.Damaged) { hideFiltered("Filter configuration is unreadable. Reset app data to recover.");return }
+        if(filtered) {
+            creationPrefix=if(SecurityPolicy.route(url)==SecurityPolicy.HOME) (filter as? ConversationFilter.Locked)?.words?.firstOrNull() else null
+            renameAttempted=null
+        }
         hideFiltered()
         cancelRestore()
         cancelPending()
@@ -659,6 +675,12 @@ class WebViewController(
     }
     override fun permissionResult(code: Int, grants: IntArray): Boolean {
         if (permissionCode != code) return false
+        if(filtered && grants.size==1 && grants[0]==PackageManager.PERMISSION_GRANTED &&
+            permissionEpoch==documentEpoch && permissionRoute==rawRoute() && (!foreground || currentRoute()==null)) {
+            deferredPermission=code to grants.copyOf()
+            deferredUntil=SystemClock.uptimeMillis()+10000
+            return true
+        }
         if (grants.size==1 && grants[0]==PackageManager.PERMISSION_GRANTED) grantMicrophone()
         else cancelPermission(true)
         return true
@@ -666,7 +688,21 @@ class WebViewController(
     private fun hasGrant(uri: Uri, flag: Int): Boolean =
         uri.scheme=="content" && uri.authority!=null && activity.checkUriPermission(uri,
             android.os.Process.myPid(),android.os.Process.myUid(),flag)==PackageManager.PERMISSION_GRANTED
+    private fun deliverDeferredResults() {
+        val a=deferredActivity
+        val p=deferredPermission
+        deferredActivity=null;deferredPermission=null;deferredUntil=0L
+        a?.let { activityResult(it.code,it.result,it.data) }
+        p?.let { permissionResult(it.first,it.second) }
+    }
     override fun activityResult(code: Int, result: Int, data: Intent?): Boolean {
+        val pending=listOfNotNull(picker?.request,downloadPicker?.request).firstOrNull { it.code==code }
+        if(filtered && result==Activity.RESULT_OK && pending?.matches(code,rawRoute(),documentEpoch)==true &&
+            (!foreground || currentRoute()==null)) {
+            deferredActivity=DeferredActivity(code,result,data)
+            deferredUntil=SystemClock.uptimeMillis()+10000
+            return true
+        }
         val destination=downloadPicker
         if(destination?.request?.code==code) {
             downloadPicker=null
@@ -718,6 +754,7 @@ class WebViewController(
         downloadDialog?.show()
     }
     private fun cancelPending() {
+        deferredActivity=null;deferredPermission=null;deferredUntil=0L
         downloadPicker=null
         val p = picker; picker = null
         runCatching { p?.callback?.onReceiveValue(null) }
@@ -728,13 +765,14 @@ class WebViewController(
         if(closed) return
         foreground=true
         view?.onResume()
-        if(filtered && (picker==null && permission==null && downloadPicker==null)) { hideFiltered();inspectFilter() }
+        if(filtered) { hideFiltered();inspectFilter() }
         handler.removeCallbacks(pollTask)
         handler.post(pollTask)
     }
     override fun background() {
         foreground=false
         handler.removeCallbacks(pollTask)
+        if(filtered) hideFiltered("Rechecking conversation on return…")
         view?.onPause()
     }
     override fun close() = disposeView(false)

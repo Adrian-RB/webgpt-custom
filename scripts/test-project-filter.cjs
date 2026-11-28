@@ -64,7 +64,7 @@ function makeEnvironment({href='https://chatgpt.com/',projects=[],chats=[],mainC
   const window={};
   const context={document,location,URL,window,MutationObserver:FakeMutationObserver};
   const result=vm.runInNewContext(inspect,context);
-  return {result,document,context,navAnchors,projectAnchors,chatAnchors,standaloneAnchors,gptAnchors,crumbAnchors,navNewChat,navSearch,projectComposer,dialog,style,rows:allRows,buttons:allButtons};
+  return {result,document,context,navAnchors,projectAnchors,chatAnchors,mainChatAnchors,standaloneAnchors,gptAnchors,crumbAnchors,navNewChat,navSearch,projectComposer,dialog,style,rows:allRows,buttons:allButtons};
 }
 
 {

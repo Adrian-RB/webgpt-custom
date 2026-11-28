@@ -300,13 +300,6 @@ class TabManager(
         val route = SecurityPolicy.route(url) ?: return
         checkpoint(true) { switchTo(state.add(TabState(history=listOf(route)))) }
     }
-    fun addNewChat(prefix: String) {
-        checkpoint(true) {
-            val before=state.activeId
-            switchTo(state.add())
-            if(!disposed && state.activeId!=before) engine?.prepareNewChat(prefix)
-        }
-    }
     fun closeTab(id: String) {
         if (busy || disposed || state.tabs.none { it.id==id }) return
         if (id!=state.activeId) { save(state.close(id)); return }

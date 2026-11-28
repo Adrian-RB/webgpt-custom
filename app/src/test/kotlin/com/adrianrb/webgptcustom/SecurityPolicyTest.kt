@@ -9,6 +9,8 @@ class SecurityPolicyTest {
         assertTrue(SecurityPolicy.internal("https://sub.chatgpt.com/"))
         assertEquals("https://chatgpt.com/c/example",SecurityPolicy.route("https://www.chatgpt.com/c/example/?token=secret#fragment"))
         assertEquals(SecurityPolicy.HOME,SecurityPolicy.route("https://chatgpt.com?q=private"))
+        assertEquals("https://chatgpt.com/g/g-p-123/project",SecurityPolicy.route("https://chatgpt.com/g/g-p-123/project"))
+        assertNull(ProjectAccess.projectIdForRoute("https://chatgpt.com/g/g-custom/project"))
         assertNull(SecurityPolicy.route("https://auth.openai.com/login?code=secret"))
         assertNull(SecurityPolicy.route("https://chatgpt.com/api/auth/session"))
     }

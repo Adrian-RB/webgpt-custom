@@ -36,9 +36,10 @@ class MainActivity : Activity(), TabManager.Ui {
     private lateinit var plus: Button
     private lateinit var filterButton: ImageButton
     private lateinit var filterStorage: FilterStorage
-    private var filter: ConversationFilter=ConversationFilter.Open
+    private var filter: ProjectFilter=ProjectFilter.Open
     private var approvedRoute: String?=null
     private var approvedTitle: String?=null
+    private var verifiedProjects: List<ProjectRef> = emptyList()
     private var latestState: BrowserState?=null
     private var latestBusy=false
     private var latestAvailable=false
@@ -82,14 +83,15 @@ class MainActivity : Activity(), TabManager.Ui {
         filter=filterStorage.read()
         makeUi()
         startManager()
-        if(filter===ConversationFilter.Damaged) notice("Locked filter is unreadable; access blocked")
+        if(filterStorage.migratedFromConversationFilter) notice("Your saved filter words were preserved. They now apply to project names; standalone conversations are blocked.")
+        if(filter===ProjectFilter.Damaged) notice("Locked project filter is unreadable; access blocked")
         if (savedInstanceState==null) handleIncoming(intent)
     }
     private fun startManager() {
-        val storage=TabStorage(this,filter!==ConversationFilter.Open)
+        val storage=TabStorage(this,filter!==ProjectFilter.Open)
         manager=TabManager(storage,{ events ->
-            WebViewController(this,host,events,{ ++requestSequence },filter) { route,title ->
-                approvedRoute=route;approvedTitle=title
+            WebViewController(this,host,events,{ ++requestSequence },filter) { route,projectName,projects ->
+                approvedRoute=route;approvedTitle=projectName;verifiedProjects=projects
                 if(!switchingManager) latestState?.let { changed(it,latestBusy,latestAvailable) }
             }
         },this)
@@ -98,8 +100,8 @@ class MainActivity : Activity(), TabManager.Ui {
         updateFilterIcon()
     }
     private fun updateFilterIcon() {
-        val locked=filter!==ConversationFilter.Open
-        val label=if(locked) "Locked conversation filter" else "Set permanent conversation filter"
+        val locked=filter!==ProjectFilter.Open
+        val label=if(locked) "Locked project filter" else "Set permanent project filter"
         filterButton.contentDescription=label
         if(Build.VERSION.SDK_INT>=26) filterButton.tooltipText=label
         filterButton.setImageResource(if(locked) R.drawable.ic_filter_locked else R.drawable.ic_filter)
@@ -107,19 +109,19 @@ class MainActivity : Activity(), TabManager.Ui {
     private fun filterDialog() {
         if(latestBusy || switchingManager) return
         when(val current=filter) {
-            ConversationFilter.Damaged -> AlertDialog.Builder(this).setTitle("Filter unavailable")
-                .setMessage("The permanent filter cannot be read. Access stays blocked. Clearing app data or reinstalling resets the filter.")
+            ProjectFilter.Damaged -> AlertDialog.Builder(this).setTitle("Project filter unavailable")
+                .setMessage("The permanent project filter cannot be read. Access stays blocked. Clearing app data or reinstalling resets the filter.")
                 .setPositiveButton("OK",null).show()
-            is ConversationFilter.Locked -> AlertDialog.Builder(this).setTitle("Permanent conversation filter")
-                .setMessage(current.words.joinToString("\n")+"\n\nThis list is locked. It cannot be changed in the app.")
+            is ProjectFilter.Locked -> AlertDialog.Builder(this).setTitle("Permanent project filter")
+                .setMessage(current.words.joinToString("\n")+"\n\nThese prefixes apply to project names. All conversations inside matching projects are allowed regardless of chat title. Standalone conversations are blocked. This list is locked.")
                 .setPositiveButton("OK",null).show()
-            ConversationFilter.Open -> configureFilter()
+            ProjectFilter.Open -> configureFilter()
         }
     }
     private fun configureFilter() {
         val panel=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),dp(8)) }
         val help=android.widget.TextView(this).apply {
-            text="Add allowed title prefixes, one word per entry. Any matching prefix qualifies. Example: TCG matches TCG - Scanner, not TCGtesting."
+            text="Add allowed project-name prefixes, one word per entry. Any matching prefix qualifies. Example: TCG matches TCG Card App, not TCGtesting."
         }
         panel.addView(help)
         val rows=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
@@ -137,17 +139,17 @@ class MainActivity : Activity(), TabManager.Ui {
         }
         addWord()
         panel.addView(button("Add word","Add another filter word") { addWord() })
-        val dialog=AlertDialog.Builder(this).setTitle("Permanent conversation filter").setView(panel)
+        val dialog=AlertDialog.Builder(this).setTitle("Permanent project filter").setView(panel)
             .setNegativeButton("Cancel",null).setPositiveButton("Permanently Set",null).create()
         setupDialog=dialog
         dialog.setOnDismissListener { if(setupDialog===dialog)setupDialog=null }
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val valid=ConversationFilter.validate(fields.map { it.text.toString() })
-            if(valid==null) { help.text="Enter distinct nonempty words (letters/numbers, no spaces).";return@setOnClickListener }
+            val valid=ProjectFilter.validate(fields.map { it.text.toString() })
+            if(valid==null) { help.text="Enter distinct nonempty project-name prefixes (letters/numbers, no spaces).";return@setOnClickListener }
             dialog.dismiss()
-            val confirm=AlertDialog.Builder(this).setTitle("Lock this list permanently?")
-                .setMessage(valid.words.joinToString("\n")+"\n\nMatches any word at the beginning of a title. Existing tabs will be quarantined until reverified; active responses, drafts or uploads may be interrupted. You cannot change this list without clearing app data or reinstalling.")
+            val confirm=AlertDialog.Builder(this).setTitle("Lock these project prefixes permanently?")
+                .setMessage(valid.words.joinToString("\n")+"\n\nOnly projects whose names begin with one of these words will remain accessible. All conversations inside matching projects are allowed regardless of chat title. Standalone conversations and nonmatching projects are blocked. Existing tabs will be quarantined until project membership is verified; active responses, drafts or uploads may be interrupted. You cannot change this list without clearing app data or reinstalling.")
                 .setNegativeButton("Cancel",null)
                 .setPositiveButton("Lock permanently") { _,_ -> activateFilter(valid) }.create()
             setupDialog=confirm
@@ -155,14 +157,14 @@ class MainActivity : Activity(), TabManager.Ui {
             confirm.show()
         }
     }
-    private fun activateFilter(policy: ConversationFilter.Locked) {
-        if(latestBusy || filter!==ConversationFilter.Open) { notice("Workspace busy; filter not changed");return }
+    private fun activateFilter(policy: ProjectFilter.Locked) {
+        if(latestBusy || filter!==ProjectFilter.Open) { notice("Workspace busy; filter not changed");return }
         // Hide current web content and labels before writing the irreversible lock.
         host.visibility=View.INVISIBLE
         tabRow.visibility=View.INVISIBLE
         (getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)?.hideSoftInputFromWindow(root.windowToken,0)
         val next=filterStorage.lock(policy)
-        if(next===ConversationFilter.Open) {
+        if(next===ProjectFilter.Open) {
             host.visibility=View.VISIBLE;tabRow.visibility=View.VISIBLE
             notice("Filter could not be saved");return
         }
@@ -176,17 +178,22 @@ class MainActivity : Activity(), TabManager.Ui {
         switchingManager=false
         host.visibility=View.VISIBLE;tabRow.visibility=View.VISIBLE
         latestState?.let { changed(it,latestBusy,latestAvailable) }
-        notice(if(next is ConversationFilter.Locked) "Conversation filter permanently locked" else "Filter could not be verified; access remains blocked")
+        notice(if(next is ProjectFilter.Locked) "Project filter permanently locked" else "Filter could not be verified; access remains blocked")
     }
     private fun newTab() {
-        val locked=filter as? ConversationFilter.Locked
-        if(filter===ConversationFilter.Damaged)return
+        val locked=filter as? ProjectFilter.Locked
+        if(filter===ProjectFilter.Damaged)return
         if(locked==null) { manager.add();return }
-        if(locked.words.size==1) { manager.addNewChat(locked.words.first());return }
-        AlertDialog.Builder(this).setTitle("New chat prefix")
-            .setSingleChoiceItems(locked.words.toTypedArray(),0) { dialog,index ->
-                dialog.dismiss();manager.addNewChat(locked.words[index])
-            }.setNegativeButton("Cancel",null).show()
+        val projects=verifiedProjects
+        if(projects.isEmpty()) {
+            notice("No matching projects are currently verified. Open the ChatGPT sidebar and wait for matching projects to load.")
+            return
+        }
+        fun open(index:Int) { projects.getOrNull(index)?.let { manager.add(it.route) } }
+        if(projects.size==1) { open(0);return }
+        AlertDialog.Builder(this).setTitle("Open an allowed project")
+            .setItems(projects.map { it.name }.toTypedArray()) { _,index -> open(index) }
+            .setNegativeButton("Cancel",null).show()
     }
     private fun dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
     private fun button(text: String, description: String, action: () -> Unit): Button =
@@ -245,7 +252,7 @@ class MainActivity : Activity(), TabManager.Ui {
         strip.addView(tabScroll,LinearLayout.LayoutParams(0,dp(48),1f))
         plus = button("+","New tab") { newTab() }
         strip.addView(plus,LinearLayout.LayoutParams(dp(48),dp(48)))
-        filterButton=iconButton(R.drawable.ic_filter,"Set permanent conversation filter") { filterDialog() }
+        filterButton=iconButton(R.drawable.ic_filter,"Set permanent project filter") { filterDialog() }
         strip.addView(filterButton,LinearLayout.LayoutParams(dp(48),dp(48)))
         root.addView(strip,LinearLayout.LayoutParams(-1,dp(48)))
         host = FrameLayout(this)
@@ -329,7 +336,7 @@ class MainActivity : Activity(), TabManager.Ui {
     override fun changed(state: BrowserState,busy: Boolean,available: Boolean) {
         latestState=state;latestBusy=busy;latestAvailable=available
         val labels=state.tabs.mapIndexed { i,tab ->
-            if(filter===ConversationFilter.Open) tab.label
+            if(filter===ProjectFilter.Open) tab.label
             else if(tab.id==state.activeId && tab.route==approvedRoute) approvedTitle ?: "ChatGPT"
             else "Tab ${i+1}"
         }
@@ -353,7 +360,7 @@ class MainActivity : Activity(), TabManager.Ui {
                 val close = button("×","Close ${label}") { manager.closeTab(tab.id) }
                 row.addView(title,LinearLayout.LayoutParams(-2,dp(48)))
                 row.addView(close,LinearLayout.LayoutParams(dp(48),dp(48)))
-                enableRenameAndDrag(title,if(filter===ConversationFilter.Open) tab else tab.copy(title=label,customTitle=null))
+                enableRenameAndDrag(title,if(filter===ProjectFilter.Open) tab else tab.copy(title=label,customTitle=null))
                 tabRow.addView(row,LinearLayout.LayoutParams(-2,dp(48)))
                 if(selected) activeView=row
             }
@@ -369,7 +376,7 @@ class MainActivity : Activity(), TabManager.Ui {
             val row=tabRow.getChildAt(i) as LinearLayout
             for(j in 0 until row.childCount) row.getChildAt(j).isEnabled=!busy
         }
-        plus.isEnabled=!busy&&filter!==ConversationFilter.Damaged
+        plus.isEnabled=!busy&&filter!==ProjectFilter.Damaged
         filterButton.isEnabled=!busy
         filterButton.alpha=if(filterButton.isEnabled)1f else .38f
         listOf(back,forward,refresh,home,top,saved,bottom).forEach { it.alpha=1f }
@@ -380,7 +387,7 @@ class MainActivity : Activity(), TabManager.Ui {
         top.isEnabled=!busy&&available
         bottom.isEnabled=!busy&&available
         saved.isEnabled=!busy&&available&&state.active.positions.containsKey(state.active.route)
-        if(filter!==ConversationFilter.Open) {
+        if(filter!==ProjectFilter.Open) {
             val verified=approvedRoute==state.active.route
             top.isEnabled=top.isEnabled&&verified
             bottom.isEnabled=bottom.isEnabled&&verified
@@ -429,7 +436,7 @@ class MainActivity : Activity(), TabManager.Ui {
         }
     }
     private fun rename(tab: TabState) {
-        if(filter!==ConversationFilter.Open) { notice("Filtered tabs use verified website titles");return }
+        if(filter!==ProjectFilter.Open) { notice("Filtered tabs use verified project names");return }
         val field=EditText(this).apply {
             isSingleLine=true; filters=arrayOf(InputFilter.LengthFilter(120)); setText(tab.label); selectAll()
         }

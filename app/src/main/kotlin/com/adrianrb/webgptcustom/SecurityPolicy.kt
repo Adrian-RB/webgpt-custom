@@ -6,7 +6,7 @@ import java.util.Locale
 object SecurityPolicy {
     const val HOME = "https://chatgpt.com/"
     private val id = "[A-Za-z0-9_-]{1,200}"
-    private val safePath = Regex("/(?:c/$id|g/$id(?:/c/$id)?|share/$id)/?")
+    private val safePath = Regex("/(?:c/$id|g/$id(?:/c/$id|/project)?|share/$id)/?")
     private fun parsed(url: String?): URI? {
         if (url == null || url.length > 8192 || url.any { it <= ' ' || it == '\\' || it == '\u007f' }) return null
         return try {

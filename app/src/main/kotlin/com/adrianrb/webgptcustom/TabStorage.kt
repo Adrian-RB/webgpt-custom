@@ -14,9 +14,9 @@ interface StateStore {
 
 class TabStorage(context: Context,private val filtered: Boolean=false) : StateStore {
     private val directory = context.noBackupFilesDir
-    private val base = File(directory,if(filtered) "filtered-tabs-v1.json" else "tabs-v1.json")
+    private val base = File(directory,if(filtered) "project-filtered-tabs-v2.json" else "tabs-v1.json")
     private val file = AtomicFile(base)
-    private val recovery = AtomicFile(File(directory,if(filtered) "filtered-tabs-v1-last-good.json" else "tabs-v1-last-good.json"))
+    private val recovery = AtomicFile(File(directory,if(filtered) "project-filtered-tabs-v2-last-good.json" else "tabs-v1-last-good.json"))
     private var writeBlocked = false
     private var quarantinedDigest: ByteArray? = null
     var recoveryNotice = false

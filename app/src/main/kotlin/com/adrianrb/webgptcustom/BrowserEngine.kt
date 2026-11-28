@@ -21,7 +21,6 @@ interface BrowserEngine {
         fun rendererLost()
         fun notice(message: String)
     }
-    fun prepareNewChat(prefix: String) {}
     fun navigate(url: String)
     fun reload()
     fun currentRoute(): String?

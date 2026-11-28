@@ -31,8 +31,8 @@ import java.io.ByteArrayInputStream
 class WebViewController(
     private val activity: Activity, private val container: ViewGroup,
     private val events: BrowserEngine.Events, private val requestCode: () -> Int,
-    private val filter: ConversationFilter = ConversationFilter.Open,
-    private val visibleTitle: (String?,String?) -> Unit = { _,_ -> }
+    private val filter: ProjectFilter = ProjectFilter.Open,
+    private val visibleProject: (String?,String?,List<ProjectRef>) -> Unit = { _,_,_ -> }
 ) : BrowserEngine {
     private val handler = Handler(Looper.getMainLooper())
     private var view: WebView? = null
@@ -66,53 +66,53 @@ class WebViewController(
     private var cover: android.widget.LinearLayout? = null
     private var coverText: android.widget.TextView? = null
     private var filterRoute: String? = null
-    private var filterTitle: String? = null
+    private var filterProjectId: String? = null
+    private var filterProjectName: String? = null
+    private var filterProjects: List<ProjectRef> = emptyList()
     private var filterRequest = 0L
     private var filterPending = false
     private var filterDeadline = 0L
     private var lastVerifiedAt = 0L
-    private var lastFilterDocumentTitle: String? = null
-    private val evidenceGate=FilterEvidenceGate()
-    private var renameConfirmation: AlertDialog? = null
+    private val projectEvidenceGate=ProjectEvidenceGate()
     private data class DeferredActivity(val code:Int,val result:Int,val data:Intent?)
     private var deferredActivity: DeferredActivity? = null
     private var deferredPermission: Pair<Int,IntArray>? = null
     private var deferredUntil=0L
     private var filterAuth = false
     private var filterDeniedRoute: String? = null
-    private var creationPrefix: String? = (filter as? ConversationFilter.Locked)?.words?.firstOrNull()
-    private var renameAttempted: String? = null
-    private var candidateRename: Triple<String,String,String>? = null
-    private var renameButton: android.widget.Button? = null
-    private val filtered get() = filter !== ConversationFilter.Open
+    private val filtered get() = filter !== ProjectFilter.Open
     private fun rawRoute()=SecurityPolicy.route(view?.url)
-    private fun hideFiltered(message: String = "Checking conversation access…",invalidate: Boolean = true) {
+    private fun hideFiltered(message: String = "Checking project access…",invalidate: Boolean = true) {
         if(!filtered) return
-        if(invalidate) { filterRequest++; filterPending=false; filterDeadline=0L; candidateRename=null; renameButton?.visibility=android.view.View.GONE; renameConfirmation?.dismiss();renameConfirmation=null }
+        if(invalidate) { filterRequest++; filterPending=false; filterDeadline=0L }
         val hadVisible=filterRoute!=null || filterAuth
-        filterRoute=null; filterTitle=null; filterAuth=false; lastVerifiedAt=0L
-        if(invalidate) evidenceGate.reset()
+        filterRoute=null;filterProjectId=null;filterProjectName=null;filterProjects=emptyList()
+        filterAuth=false;lastVerifiedAt=0L
+        if(invalidate) projectEvidenceGate.reset()
         if(hadVisible) {
             view?.clearFocus()
             cover?.requestFocus()
             (activity.getSystemService(Activity.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
                 ?.hideSoftInputFromWindow(container.windowToken,0)
+            visibleProject(null,null,emptyList())
         }
         view?.alpha=0f
         view?.importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         coverText?.text=message
         cover?.visibility=android.view.View.VISIBLE
-        if(hadVisible) visibleTitle(null,null)
     }
-    private fun revealFiltered(route: String?,title: String?,auth: Boolean=false) {
+    private fun revealFiltered(
+        route:String?,projectId:String?,projectName:String?,projects:List<ProjectRef>,auth:Boolean=false
+    ) {
         if(closed || !filtered) return
-        val changed=filterRoute!=route || filterTitle!=title || filterAuth!=auth
-        filterRoute=route;filterTitle=title;filterAuth=auth;lastVerifiedAt=SystemClock.uptimeMillis()
+        val changed=filterRoute!=route || filterProjectId!=projectId ||
+            filterProjectName!=projectName || filterProjects!=projects || filterAuth!=auth
+        filterRoute=route;filterProjectId=projectId;filterProjectName=projectName
+        filterProjects=projects;filterAuth=auth;lastVerifiedAt=SystemClock.uptimeMillis()
         view?.alpha=1f
         view?.importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         cover?.visibility=android.view.View.GONE
-        candidateRename=null;renameButton?.visibility=android.view.View.GONE
-        if(changed) visibleTitle(route,title)
+        if(changed) visibleProject(route,projectName,projects)
     }
     private fun addFilterCover(w: WebView) {
         if(!filtered)return
@@ -126,40 +126,14 @@ class WebViewController(
         }
         val label=android.widget.TextView(activity).apply {
             gravity=android.view.Gravity.CENTER
-            text="Checking conversation access…"
+            text="Checking project access…"
             setTextSize(16f)
         }
         panel.addView(label)
         panel.addView(android.widget.Button(activity).apply {
-            text="Return to filtered home"
+            text="Return to allowed projects"
             setOnClickListener { navigate(SecurityPolicy.HOME) }
-            isEnabled=filter is ConversationFilter.Locked
         })
-        renameButton=android.widget.Button(activity).apply {
-            text="Apply prefix to newly created chat"
-            visibility=android.view.View.GONE
-            setOnClickListener {
-                val candidate=candidateRename ?: return@setOnClickListener
-                if(rawRoute()!=candidate.first || closed || loading || !this@WebViewController.foreground)return@setOnClickListener
-                renameConfirmation?.dismiss()
-                renameConfirmation=AlertDialog.Builder(activity).setTitle("Apply selected prefix?")
-                    .setMessage("Only continue if you just created this chat. This attempts to rename that new conversation on ChatGPT. Existing conversations must not be renamed by the filter.")
-                    .setNegativeButton("Cancel",null)
-                    .setPositiveButton("Apply") { _,_ ->
-                        if(candidateRename==candidate && rawRoute()==candidate.first && !closed && !loading && this@WebViewController.foreground) {
-                            renameAttempted=candidate.first;candidateRename=null
-                            renameButton?.visibility=android.view.View.GONE
-                            view?.evaluateJavascript(FilterScript.tryRenameNew(candidate.first,candidate.second,candidate.third)) { result ->
-                                if(!closed && rawRoute()==candidate.first && result!="true") {
-                                    coverText?.text="Website rename control unavailable. Rename the new chat in ChatGPT outside this app, then refresh."
-                                }
-                            }
-                        }
-                    }.create()
-                renameConfirmation?.show()
-            }
-        }
-        panel.addView(checkNotNull(renameButton))
         cover=panel;coverText=label
         w.alpha=0f
         w.importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -170,14 +144,11 @@ class WebViewController(
         SecurityPolicy.internal(url) && (uri.host.equals("auth.openai.com",true) ||
             (uri.host.equals("chatgpt.com",true) && uri.path in listOf("/auth/login","/auth/signup")))
     } catch (_: Exception) { false }
-    override fun prepareNewChat(prefix: String) {
-        if((filter as? ConversationFilter.Locked)?.words?.contains(prefix)==true && !closed) creationPrefix=prefix
-    }
     private fun inspectFilter() {
         if(!filtered || closed || loading || failed || securityBlocked || !foreground) return
         val w=view ?: return
-        val policy=filter as? ConversationFilter.Locked
-        if(policy==null) { hideFiltered("Filter configuration is unreadable. Reset app data to recover.");return }
+        val policy=filter as? ProjectFilter.Locked
+        if(policy==null) { hideFiltered("Project filter configuration is unreadable. Access remains blocked.");return }
         val url=w.url
         val route=rawRoute()
         val pendingDoc=picker?.request ?: downloadPicker?.request
@@ -185,71 +156,77 @@ class WebViewController(
             (permission!=null && (permissionEpoch!=documentEpoch || permissionRoute!=route))) cancelPending()
         if((deferredActivity!=null || deferredPermission!=null) && SystemClock.uptimeMillis()>=deferredUntil)
             cancelPending()
-        if(route==SecurityPolicy.HOME && creationPrefix==null) creationPrefix=policy.words.first()
+        if(route!=filterDeniedRoute)filterDeniedRoute=null
         if(authPage(url)) {
-            evidenceGate.reset()
-            if(!filterAuth) revealFiltered(null,null,true)
+            projectEvidenceGate.reset()
+            if(!filterAuth) revealFiltered(null,null,null,emptyList(),true)
             return
         }
         if(route==null) {
             if(filterRoute!=null || filterAuth) { documentEpoch++;cancelPending() }
-            hideFiltered("This page cannot be verified in the filtered workspace.")
+            hideFiltered("This page cannot be verified in the project-filtered workspace.")
             return
         }
         if(filterRoute!=route) {
-            if(filterRoute!=null || filterAuth) { documentEpoch++;cancelPending();evidenceGate.reset() }
-            // Preserve in-flight inspections of the same document.
-            hideFiltered("Checking conversation access…",false)
+            if(filterRoute!=null || filterAuth) { documentEpoch++;cancelPending();projectEvidenceGate.reset() }
+            hideFiltered("Checking project access…",false)
         }
         val now=SystemClock.uptimeMillis()
         if(filterRoute!=null && now-lastVerifiedAt>1500L) {
-            // A stalled renderer must not extend an old title approval indefinitely.
             documentEpoch++;cancelPending();cancelRestore()
-            hideFiltered("Conversation verification timed out.")
+            hideFiltered("Project verification timed out.")
         }
-        if(filterPending && now<filterDeadline) return
+        if(filterPending && now<filterDeadline)return
         val token=++filterRequest
         val epoch=documentEpoch
         filterPending=true
-        filterDeadline=SystemClock.uptimeMillis()+1000
-        w.evaluateJavascript(FilterScript.inspect(policy,creationPrefix)) { raw ->
+        filterDeadline=now+1000
+        w.evaluateJavascript(ProjectFilterScript.inspect(policy)) { raw ->
             if(closed || token!=filterRequest || epoch!=documentEpoch || w!==view || loading ||
-                failed || !foreground || url!=w.url) return@evaluateJavascript
+                failed || !foreground || url!=w.url)return@evaluateJavascript
             filterPending=false
             val o=PositionManager.decode(raw)
-            val title=o?.optString("title").orEmpty()
-            val verified=o!=null && o.optString("route")==route && o.optBoolean("ready") &&
-                (if(route==SecurityPolicy.HOME) o.optBoolean("home") else title.isNotBlank()&&policy.matches(title))
-            val evidenceTime=SystemClock.uptimeMillis()
-            val stable=if(verified) evidenceGate.observe(route,title,epoch,evidenceTime) else { evidenceGate.reset();false }
-            if(verified && !stable) {
-                // A new route needs two agreeing observations before its native cover is removed.
-                if(filterRoute!=route || filterTitle!=title.takeIf { route!=SecurityPolicy.HOME }) hideFiltered("Verifying conversation title…",false)
+            val evidenceAvailable=o!=null && o.optString("route")==route && o.optBoolean("ready")
+            if(!evidenceAvailable) {
+                hideFiltered("Project information is unavailable. Access remains blocked.")
+                return@evaluateJavascript
+            }
+            val projects=ProjectAccess.projectsFrom(o,policy)
+            val projectName=o.optString("projectName").takeIf { it.isNotBlank()&&it!="null" }.orEmpty()
+            val routeProjectId=ProjectAccess.projectIdForRoute(route)
+            val projectId=o.optString("projectId").takeIf { it.isNotBlank()&&it!="null" }.orEmpty()
+            val projectRoute=o.optString("projectRoute")
+            val routeMembership=routeProjectId==projectId ||
+                (ProjectAccess.isConversationRoute(route)&&o.optBoolean("membershipVerified"))
+            val home=route==SecurityPolicy.HOME&&o.optBoolean("home")
+            val verifiedProject=projectId.isNotBlank() && ProjectAccess.projectRoute(projectId)!=null &&
+                routeMembership && projectRoute==ProjectAccess.projectRoute(projectId) &&
+                o.optBoolean("projectVerified") && projectName.isNotBlank() &&
+                policy.matchesProject(projectName) &&
+                projects.any { it.id==projectId && ProjectFilter.normalize(it.name)==ProjectFilter.normalize(projectName) }
+            val verified=home||verifiedProject
+            val evidenceId=if(home)"__home__" else projectId
+            val evidenceName=if(home)"__home__" else projectName
+            val stable=if(verified)projectEvidenceGate.observe(route,evidenceId,evidenceName,epoch,SystemClock.uptimeMillis())
+                else { projectEvidenceGate.reset();false }
+            if(verified&&!stable) {
+                if(filterRoute!=route||filterProjectId!=projectId||filterProjectName!=projectName)
+                    hideFiltered("Verifying project identity…",false)
                 return@evaluateJavascript
             }
             if(verified) {
                 filterDeniedRoute=null
-                if(route!=SecurityPolicy.HOME) creationPrefix=null
-                val fresh=filterRoute!=route
-                revealFiltered(route,if(route==SecurityPolicy.HOME) null else title)
-                publishApprovedRoute(route,if(route==SecurityPolicy.HOME) "ChatGPT" else title)
-                if(fresh) events.routeChanged(route,if(route==SecurityPolicy.HOME) "ChatGPT" else title)
+                revealFiltered(route,if(home)null else projectId,if(home)null else projectName,projects)
+                publishApprovedRoute(route,if(home)"ChatGPT" else projectName)
                 deliverDeferredResults()
             } else {
                 if(filterRoute!=null) { documentEpoch++;cancelPending();cancelRestore() }
-                candidateRename=null;renameButton?.visibility=android.view.View.GONE
-                hideFiltered(if(renameAttempted==route) "Title still unverified. If prefix assignment failed, rename the new chat in ChatGPT outside this app and refresh." else "Conversation unavailable: its title has not been verified against the locked filter.",false)
-                if(o!=null && o.optString("route")==route && route!=SecurityPolicy.HOME && title.isNotBlank() && !policy.matches(title)) {
-                    val prefix=creationPrefix
-                    if(prefix!=null && o.optBoolean("newChat") && renameAttempted!=route) {
-                        candidateRename=Triple(route,prefix,title)
-                        renameButton?.visibility=android.view.View.VISIBLE
-                        coverText?.text="New chat title does not yet match. Apply the selected prefix, or return to filtered home."
-                    } else if(filterDeniedRoute!=route && renameAttempted!=route) {
-                        cancelPending()
-                        filterDeniedRoute=route
-                        events.restrictedRoute(route)
-                    }
+                hideFiltered(if(route==SecurityPolicy.HOME)
+                    "The filtered project list could not be verified. Open the ChatGPT sidebar and retry."
+                else "This conversation is not verified as belonging to an allowed project.",false)
+                if(route!=SecurityPolicy.HOME&&filterDeniedRoute!=route) {
+                    filterDeniedRoute=route
+                    events.restrictedRoute(route)
                 }
             }
         }
@@ -315,7 +292,7 @@ class WebViewController(
             override fun doUpdateVisitedHistory(v: WebView, url: String?, isReload: Boolean) {
                 if (!closed && !securityBlocked && !loading && !failed) {
                     if(filtered) {
-                        if(rawRoute()!=filterRoute || !SecurityPolicy.internal(v.url)) hideFiltered()
+                        if(!SecurityPolicy.internal(v.url)) hideFiltered()
                         inspectFilter()
                     } else if(SecurityPolicy.route(url)!=null && SecurityPolicy.route(url)==SecurityPolicy.route(v.url)) publishRoute(v.url,null)
                 }
@@ -345,10 +322,7 @@ class WebViewController(
             override fun onReceivedTitle(v: WebView, title: String?) {
                 if (!closed && !securityBlocked && !loading && !failed) {
                     if(filtered) {
-                        if(title!=lastFilterDocumentTitle || rawRoute()!=filterRoute) {
-                            lastFilterDocumentTitle=title
-                            hideFiltered()
-                        }
+                        hideFiltered()
                         inspectFilter()
                     } else publishRoute(v.url, title)
                 }
@@ -489,7 +463,7 @@ class WebViewController(
         if(closed || failed || awaitingStart || (url!=lastStarted && url!=view?.url)) return
         failed=true
         loading=false
-        hideFiltered("Page could not be verified. Return to filtered home or refresh.")
+        hideFiltered("Page could not be verified. Return to allowed projects or refresh.")
         cancelRestore()
         cancelPending()
         events.navigationFailed()
@@ -504,7 +478,7 @@ class WebViewController(
         if (route!=null) committedSafe=route
         if (route != lastRoute) {
             if(restoreRoute!=null && restoreRoute!=route) cancelRestore()
-            if (lastRoute != null) {
+            if (lastRoute != null && !filtered) {
                 documentEpoch++
                 cancelPending()
             }
@@ -523,11 +497,7 @@ class WebViewController(
     override fun checkpointRoute() = if(filtered) currentRoute() else currentRoute() ?: committedSafe
     override fun navigate(url: String) {
         if (closed || securityBlocked || !SecurityPolicy.internal(url)) return
-        if(filter===ConversationFilter.Damaged) { hideFiltered("Filter configuration is unreadable. Reset app data to recover.");return }
-        if(filtered) {
-            creationPrefix=if(SecurityPolicy.route(url)==SecurityPolicy.HOME) (filter as? ConversationFilter.Locked)?.words?.firstOrNull() else null
-            renameAttempted=null
-        }
+        if(filter===ProjectFilter.Damaged) { hideFiltered("Filter configuration is unreadable. Reset app data to recover.");return }
         hideFiltered()
         cancelRestore()
         cancelPending()
@@ -539,7 +509,7 @@ class WebViewController(
         view?.loadUrl(url)
     }
     override fun reload() {
-        if (closed || securityBlocked || filter===ConversationFilter.Damaged) return
+        if (closed || securityBlocked || filter===ProjectFilter.Damaged) return
         if (failed || !SecurityPolicy.internal(view?.url)) { navigate(committedSafe ?: SecurityPolicy.HOME); return }
         hideFiltered()
         cancelRestore()
@@ -772,7 +742,7 @@ class WebViewController(
     override fun background() {
         foreground=false
         handler.removeCallbacks(pollTask)
-        if(filtered) hideFiltered("Rechecking conversation on return…")
+        if(filtered) hideFiltered("Rechecking project access on return…")
         view?.onPause()
     }
     override fun close() = disposeView(false)
@@ -784,9 +754,8 @@ class WebViewController(
         cancelPending()
         val w = view
         view = null
-        renameConfirmation?.dismiss();renameConfirmation=null
-        cover?.let { container.removeView(it) };cover=null;coverText=null;renameButton=null;candidateRename=null
-        if(filtered) visibleTitle(null,null)
+        cover?.let { container.removeView(it) };cover=null;coverText=null
+        if(filtered) visibleProject(null,null,emptyList())
         if (w != null) {
             try {
                 if (!rendererGone) {

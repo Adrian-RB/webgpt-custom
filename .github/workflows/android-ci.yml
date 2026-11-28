@@ -29,8 +29,8 @@ jobs:
           fi
       - name: Synthetic position script fixtures
         run: node scripts/test-position-manager.cjs
-      - name: Synthetic conversation filter fixtures
-        run: node scripts/test-conversation-filter.cjs
+      - name: Synthetic project filter fixtures
+        run: node scripts/test-project-filter.cjs
       - name: Offline dependency verifier regressions
         run: python3 scripts/test-dependency-verifier.py
       - name: Compile, host tests, lint and resolved dependencies
@@ -46,13 +46,13 @@ jobs:
           aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)
           "$signer" verify --verbose "$apk"
           "$aapt" dump badging "$apk" | tee /tmp/webgpt-badging.txt
-          grep -F "package: name='com.adrianrb.webgptcustom.dev' versionCode='2' versionName='0.0.1.1-dev'" /tmp/webgpt-badging.txt
+          grep -F "package: name='com.adrianrb.webgptcustom.dev' versionCode='3' versionName='0.0.1.2-dev'" /tmp/webgpt-badging.txt
           "$aapt" dump permissions "$apk" | tee /tmp/webgpt-permissions.txt
           test "$(grep -c '^uses-permission:' /tmp/webgpt-permissions.txt)" -eq 2
           grep -F "android.permission.INTERNET" /tmp/webgpt-permissions.txt
           grep -F "android.permission.RECORD_AUDIO" /tmp/webgpt-permissions.txt
           mkdir -p artifacts
-          cp "$apk" artifacts/webgpt-custom-0.0.1.1-dev.apk
+          cp "$apk" artifacts/webgpt-custom-0.0.1.2-dev.apk
           cp /tmp/webgpt-badging.txt /tmp/webgpt-permissions.txt artifacts/
           git rev-parse HEAD > artifacts/SOURCE_COMMIT.txt
           (cd artifacts && sha256sum *.apk > SHA256SUMS)

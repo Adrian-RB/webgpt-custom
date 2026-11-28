@@ -27,8 +27,6 @@ class TabManagerTest {
     private class Fake(val events:BrowserEngine.Events,val log:MutableList<String>,
                        val closeAction:()->Unit,val p:Position):BrowserEngine {
         var route=SecurityPolicy.HOME
-        var newPrefix:String?=null
-        override fun prepareNewChat(prefix:String){newPrefix=prefix}
         var deferred=false
         var positionAvailable=true
         var busyPage=false
@@ -74,14 +72,12 @@ class TabManagerTest {
         val m=newManager().also{it.start()}
         val e get()=engines.last()
     }
-    @Test fun newChatPrefixOnlyAppliesAfterSuccessfulSwitch() {
+    @Test fun verifiedProjectRouteUsesNormalTabLifecycle() {
         val f=Fixture()
-        f.store.fail=true
-        f.m.addNewChat("tcg")
-        assertNull(f.e.newPrefix)
-        f.store.fail=false
-        f.m.addNewChat("forge")
-        assertEquals("forge",f.e.newPrefix)
+        val route="https://chatgpt.com/g/g-p-project123/project"
+        f.m.add(route)
+        assertEquals(route,f.m.state.active.route)
+        assertEquals(route,f.e.route)
         assertEquals(1,f.live)
     }
     @Test fun deniedRoutePrunesAllTabsAndStaleAdapterCannotRevoke() {

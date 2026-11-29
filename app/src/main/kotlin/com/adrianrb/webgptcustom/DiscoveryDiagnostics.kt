@@ -23,11 +23,7 @@ class DiscoveryDiagnostics(activity:Activity) {
     private val previous=mutableMapOf<String,Pair<String,Long>>()
     private var sequence=0L
     @Synchronized fun record(event:Event,route:Route=Route.OTHER,counts:JSONObject?=null) {
-        val safe=JSONObject()
-        for(key in listOf("anchors","navigationAnchors","projectLinks","namedProjects","matches","sidebarControls","projectControls","authLinks","expanded","main","navigation","ready","error","elements","buttons","forms","inputs","iframes","scripts","modules","styles","navs","asides","headers","dialogs","roleNavigation","roleButton","testIds","ariaLabels","titles","expandedTrue","expandedFalse","sidebarId","sidebarTestId","projectNameNodes","projectRootLinks","projectChatLinks","plainChatLinks","unknownLinks","hiddenMarkers","filterStyle","filterActive","mainVisible","viewportWidth","viewportHeight","bodyWidth","bodyHeight","resourceCount","resourceScripts","resourceCss","resourceFetch","resourceXhr","resourceImages","resourceOther","resourceSlow","resourceZeroTransfer","domReadyMs","loadMs","progress","mainFrame","httpStatus","errorCode","consoleKind","consoleLevel","gesture","reload","filterLocked","step")) {
-            val n=counts?.opt(key) as? Number ?: continue
-            safe.put(key,n.toInt().coerceIn(0,100000))
-        }
+        val safe=sanitize(counts)
         val row=JSONObject().put("event",event.name).put("route",route.name).put("counts",safe)
         val signature=row.toString()
         val now=android.os.SystemClock.elapsedRealtime()
@@ -45,6 +41,14 @@ class DiscoveryDiagnostics(activity:Activity) {
     @Synchronized fun snapshot():String = JSONObject().put("schema",2).put("lastSequence",sequence).put("environment",environment)
         .put("events",JSONArray(rows.toList())).toString(2)
     companion object {
+        internal fun sanitize(counts:JSONObject?):JSONObject {
+        val safe=JSONObject()
+        for(key in listOf("anchors","navigationAnchors","projectLinks","namedProjects","matches","sidebarControls","projectControls","authLinks","expanded","main","navigation","ready","error","elements","buttons","forms","inputs","iframes","scripts","modules","styles","navs","asides","headers","dialogs","roleNavigation","roleButton","testIds","ariaLabels","titles","expandedTrue","expandedFalse","sidebarId","sidebarTestId","projectNameNodes","projectRootLinks","projectChatLinks","plainChatLinks","unknownLinks","hiddenMarkers","filterStyle","filterActive","mainVisible","viewportWidth","viewportHeight","bodyWidth","bodyHeight","resourceCount","resourceScripts","resourceCss","resourceFetch","resourceXhr","resourceImages","resourceOther","resourceSlow","resourceZeroTransfer","domReadyMs","loadMs","progress","mainFrame","httpStatus","errorCode","consoleKind","consoleLevel","gesture","reload","filterLocked","step")) {
+            val n=counts?.opt(key) as? Number ?: continue
+            safe.put(key,n.toInt().coerceIn(0,100000))
+        }
+            return safe
+        }
         fun route(url:String?):Route {
             val uri=runCatching { java.net.URI(url) }.getOrNull()
             if(SecurityPolicy.internal(url)&&(uri?.host.equals("auth.openai.com",true)||

@@ -31,6 +31,8 @@ jobs:
         run: node scripts/test-position-manager.cjs
       - name: Synthetic project filter fixtures
         run: node scripts/test-project-filter.cjs
+      - name: Synthetic trace privacy fixture
+        run: node scripts/test-trace-probe.cjs
       - name: Offline dependency verifier regressions
         run: python3 scripts/test-dependency-verifier.py
       - name: Compile, host tests, lint and resolved dependencies

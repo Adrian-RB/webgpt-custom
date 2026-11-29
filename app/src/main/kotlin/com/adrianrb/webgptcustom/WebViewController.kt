@@ -384,7 +384,9 @@ class WebViewController(
             override fun onPageCommitVisible(v: WebView,url: String) { commitDocument(v,url) }
             override fun onPageFinished(v: WebView,url: String?) { commitDocument(v,url) }
             override fun onReceivedError(v: WebView,r: WebResourceRequest,e: android.webkit.WebResourceError) {
-                log(DiscoveryDiagnostics.Event.RESOURCE_ERROR,numbers("mainFrame" to if(r.isForMainFrame)1 else 0,"errorCode" to kotlin.math.abs(e.errorCode)))
+                if (Build.VERSION.SDK_INT >= 23) {
+                    log(DiscoveryDiagnostics.Event.RESOURCE_ERROR,numbers("mainFrame" to if(r.isForMainFrame)1 else 0,"errorCode" to kotlin.math.abs(e.errorCode)))
+                }
                 if(r.isForMainFrame) failDocument(r.url.toString())
             }
             override fun onReceivedError(v: WebView,errorCode: Int,description: String?,failingUrl: String?) {

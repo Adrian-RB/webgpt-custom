@@ -176,6 +176,7 @@ class MainActivity : Activity(), TabManager.Ui {
         switchingManager=true
         manager.dispose()
         filter=next
+        diagnostics.record(DiscoveryDiagnostics.Event.FILTER_LOCK,counts=org.json.JSONObject().put("filterLocked",1))
         approvedRoute=null;approvedTitle=null
         latestState=null;lastTabSignature=""
         tabRow.removeAllViews()
@@ -259,6 +260,7 @@ class MainActivity : Activity(), TabManager.Ui {
         plus = button("+","New tab") { newTab() }
         strip.addView(plus,LinearLayout.LayoutParams(dp(48),dp(48)))
         filterButton=iconButton(R.drawable.ic_filter,"Set permanent project filter") { filterDialog() }
+        filterButton.setOnLongClickListener { exportDiagnostics();true }
         strip.addView(filterButton,LinearLayout.LayoutParams(dp(48),dp(48)))
         root.addView(strip,LinearLayout.LayoutParams(-1,dp(48)))
         host = FrameLayout(this)
@@ -479,6 +481,7 @@ class MainActivity : Activity(), TabManager.Ui {
     override fun onBackPressed() { manager.backOrExit() }
     private fun exportDiagnostics() {
         if(diagnosticRequest!=null)return
+        diagnostics.record(DiscoveryDiagnostics.Event.EXPORT)
         val code=++requestSequence
         val stamp=java.text.SimpleDateFormat("yyyyMMdd-HHmmss",java.util.Locale.ROOT).format(java.util.Date())
         diagnosticRequest=code

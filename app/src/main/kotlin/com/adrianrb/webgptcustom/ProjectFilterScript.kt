@@ -58,10 +58,16 @@ object ProjectFilterScript {
           };
           const rowFor=anchor=>anchor.closest('[data-testid="project-item"],[data-testid="project-row"],[data-testid="history-item"],[data-testid="conversation-item"],li,[role="listitem"]')||anchor;
           const navSelector='nav a[href],aside a[href],[role="navigation"] a[href],#stage-slideover-sidebar a[href],[data-testid="sidebar"] a[href]';
-          for(const el of document.querySelectorAll('[data-wg-hidden-surface]'))el.removeAttribute('data-wg-hidden-surface');
+          const homeRoute=allowedHost(location.hostname)&&location.pathname==='/'&&!location.search&&!location.hash;
+          // Remove only our previous document's filter marks on SPA return, while native cover is opaque.
+          if(homeRoute){
+            const old=document.getElementById('webgpt-project-filter');
+            if(old){old.remove();for(const el of document.querySelectorAll('[data-wg-hidden-surface],[data-wg-project-allowed]')){el.removeAttribute('data-wg-hidden-surface');el.removeAttribute('data-wg-project-allowed');}
+              document.documentElement.removeAttribute('data-wg-main-blocked');document.documentElement.removeAttribute('data-wg-project-home');}
+          }else for(const el of document.querySelectorAll('[data-wg-hidden-surface]'))el.removeAttribute('data-wg-hidden-surface');
           const navAnchors=Array.from(document.querySelectorAll(navSelector));
           const allAnchors=Array.from(document.querySelectorAll('a[href]'));
-          for(const a of allAnchors)a.removeAttribute('data-wg-project-allowed');
+          if(!homeRoute)for(const a of allAnchors)a.removeAttribute('data-wg-project-allowed');
           let projectLinks=0;
           const byId=new Map(),conflicts=new Set();
           for(const a of navAnchors){
@@ -76,6 +82,15 @@ object ProjectFilterScript {
             }else if(!conflicts.has(p.id)){
               byId.set(p.id,{id:p.id,name:name,route:p.route,node:a});
             }
+          }
+          // On home: read project metadata only; no site filtering or event guards.
+          if(homeRoute){
+            const projects=Array.from(byId.values()).filter(p=>matches(p.name)).map(p=>({id:p.id,name:p.name,route:p.route}))
+              .sort((a,b)=>norm(a.name).localeCompare(norm(b.name)));
+            return {route:'https://chatgpt.com/',home:true,projectId:'',projectName:'',projectRoute:'',
+              projectVerified:false,membershipVerified:false,projects:projects,ready:document.readyState!=='loading',
+              counts:{anchors:allAnchors.length,navigationAnchors:navAnchors.length,projectLinks:projectLinks,namedProjects:byId.size,matches:projects.length,
+                main:document.querySelector('main,[role="main"]')?1:0,navigation:navAnchors.length?1:0,ready:document.readyState!=='loading'?1:0}};
           }
           const active=projectOf(activeRoute);
           let activeProjectId=active&&active.id||'';
@@ -136,6 +151,7 @@ object ProjectFilterScript {
           if(!document.__wgProjectClickGuard){
             document.__wgProjectClickGuard=true;
             document.addEventListener('click',event=>{
+              if(location.pathname==='/'&&!location.search&&!location.hash)return;
               const anchor=event.target&&event.target.closest?event.target.closest('a[href]'):null;
               if(!anchor)return;
               const route=routeOf(anchor.href);

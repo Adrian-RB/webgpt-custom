@@ -71,6 +71,25 @@ class WebViewController(
     private var progress: android.widget.ProgressBar? = null
     private var discoveryStarted=SystemClock.uptimeMillis()
     private var lastDiscoveryScan=0L
+    private var lastProbe=0L
+    private var probePending=false
+    private var probeToken=0L
+    private fun numbers(vararg pairs:Pair<String,Int>)=org.json.JSONObject().apply { for((k,v) in pairs)put(k,v) }
+    private fun probe(w:WebView) {
+        if(diagnostics==null||!foreground||closed||loading||failed||!SecurityPolicy.internal(w.url))return
+        val now=SystemClock.uptimeMillis()
+        if(now-lastProbe<2000L)return
+        if(probePending&&now-lastProbe<4000L)return
+        lastProbe=now;probePending=true
+        val epoch=documentEpoch;val token=++probeToken;val url=w.url
+        w.evaluateJavascript(TraceProbeScript.inspect) { raw ->
+            if(token!=probeToken)return@evaluateJavascript
+            probePending=false
+            if(closed||w!==view||epoch!=documentEpoch||url!=w.url||!foreground)return@evaluateJavascript
+            val data=PositionManager.decode(raw)
+            log(if(data==null||data.optInt("error")==1)DiscoveryDiagnostics.Event.PROBE_FAILED else DiscoveryDiagnostics.Event.PROBE,data)
+        }
+    }
     private var landingProjects:List<ProjectRef> = emptyList()
     private var landingStatus=""
     private fun dp(n:Int)=(n*activity.resources.displayMetrics.density+.5f).toInt()
@@ -109,6 +128,7 @@ class WebViewController(
         if(!filtered) return
         if(invalidate) { filterRequest++; filterPending=false; filterDeadline=0L }
         val hadVisible=filterRoute!=null || filterAuth
+        if(hadVisible||invalidate)log(DiscoveryDiagnostics.Event.FILTER_COVER)
         filterRoute=null;filterProjectId=null;filterProjectName=null;filterProjects=emptyList()
         filterAuth=false;lastVerifiedAt=0L
         if(invalidate) projectEvidenceGate.reset()
@@ -137,7 +157,7 @@ class WebViewController(
         view?.alpha=if(landing)0f else 1f
         view?.importantForAccessibility=if(landing) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         cover?.visibility=if(landing) android.view.View.VISIBLE else android.view.View.GONE
-        if(changed) visibleProject(route,projectName,projects)
+        if(changed) { log(DiscoveryDiagnostics.Event.FILTER_REVEAL,numbers("matches" to projects.size,"filterLocked" to 1));visibleProject(route,projectName,projects) }
     }
     private fun addFilterCover(w: WebView) {
         if(!filtered)return
@@ -215,10 +235,10 @@ class WebViewController(
         }
         if(filterPending && now<filterDeadline)return
         if(filterPending)log(DiscoveryDiagnostics.Event.INSPECT_TIMEOUT)
-        if(route==SecurityPolicy.HOME&&now-lastDiscoveryScan>=1200L) {
+        if(route==SecurityPolicy.HOME&&now-discoveryStarted>=3000L&&now-lastDiscoveryScan>=1200L) {
             lastDiscoveryScan=now
             w.evaluateJavascript(ProjectDiscoveryScript.inspect) { raw ->
-                if(!closed&&w===view&&url==w.url&&foreground)log(DiscoveryDiagnostics.Event.DISCOVERY,PositionManager.decode(raw))
+                if(!closed&&w===view&&url==w.url&&foreground)log(DiscoveryDiagnostics.Event.EXPANSION,PositionManager.decode(raw))
             }
         }
         val token=++filterRequest
@@ -321,6 +341,7 @@ class WebViewController(
         w.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
                 val url = r.url.toString()
+                if(r.isForMainFrame)diagnostics?.record(DiscoveryDiagnostics.Event.NAVIGATION,DiscoveryDiagnostics.route(url),numbers("gesture" to if(r.hasGesture())1 else 0,"mainFrame" to 1))
                 if (!r.isForMainFrame) return !SecurityPolicy.isHttps(url)
                 return overrideNavigation(url, r.hasGesture())
             }
@@ -347,12 +368,13 @@ class WebViewController(
                 failed = false
                 awaitingStart = false
                 lastStarted = url
-                discoveryStarted=SystemClock.uptimeMillis();lastDiscoveryScan=0L
-                log(DiscoveryDiagnostics.Event.PAGE_START)
+                discoveryStarted=SystemClock.uptimeMillis();lastDiscoveryScan=0L;lastProbe=0L;probePending=false;probeToken++
+                diagnostics?.record(DiscoveryDiagnostics.Event.PAGE_START,DiscoveryDiagnostics.route(url))
                 // Do not record a provisional navigation as a committed route.
             }
             override fun doUpdateVisitedHistory(v: WebView, url: String?, isReload: Boolean) {
                 if (!closed && !securityBlocked && !loading && !failed) {
+                    diagnostics?.record(DiscoveryDiagnostics.Event.HISTORY,DiscoveryDiagnostics.route(url),numbers("reload" to if(isReload)1 else 0))
                     if(filtered) {
                         if(!SecurityPolicy.internal(v.url)) hideFiltered()
                         inspectFilter()
@@ -362,16 +384,19 @@ class WebViewController(
             override fun onPageCommitVisible(v: WebView,url: String) { commitDocument(v,url) }
             override fun onPageFinished(v: WebView,url: String?) { commitDocument(v,url) }
             override fun onReceivedError(v: WebView,r: WebResourceRequest,e: android.webkit.WebResourceError) {
+                log(DiscoveryDiagnostics.Event.RESOURCE_ERROR,numbers("mainFrame" to if(r.isForMainFrame)1 else 0,"errorCode" to kotlin.math.abs(e.errorCode)))
                 if(r.isForMainFrame) failDocument(r.url.toString())
             }
             override fun onReceivedError(v: WebView,errorCode: Int,description: String?,failingUrl: String?) {
                 if(Build.VERSION.SDK_INT<23) failDocument(failingUrl)
             }
             override fun onReceivedHttpError(v: WebView,r: WebResourceRequest,response: WebResourceResponse) {
+                log(DiscoveryDiagnostics.Event.HTTP_ERROR,numbers("mainFrame" to if(r.isForMainFrame)1 else 0,"httpStatus" to response.statusCode))
                 if(r.isForMainFrame && response.statusCode>=400) failDocument(r.url.toString())
             }
             override fun onReceivedSslError(v: WebView, h: SslErrorHandler, e: SslError) {
                 h.cancel()
+                log(DiscoveryDiagnostics.Event.SSL_ERROR,numbers("errorCode" to e.primaryError))
                 if (!closed) { if (e.url==v.url || e.url==lastStarted) failDocument(e.url); events.notice("Secure connection failed") }
             }
             override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -382,6 +407,24 @@ class WebViewController(
             }
         }
         w.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(v:WebView,newProgress:Int) { log(DiscoveryDiagnostics.Event.PROGRESS,numbers("progress" to (newProgress/10*10))) }
+            override fun onConsoleMessage(message:android.webkit.ConsoleMessage):Boolean {
+                // Classify locally, never persist message/source/line or print raw console data.
+                val level=message.messageLevel()
+                if(level==android.webkit.ConsoleMessage.MessageLevel.ERROR||level==android.webkit.ConsoleMessage.MessageLevel.WARNING){
+                    val raw=message.message().orEmpty()
+                    val kind=when {
+                        raw.contains("SyntaxError",true)->1
+                        raw.contains("ReferenceError",true)->2
+                        raw.contains("TypeError",true)->3
+                        raw.contains("network",true)||raw.contains("failed to fetch",true)->4
+                        raw.contains("content security policy",true)||raw.contains("CORS",true)->5
+                        else->0
+                    }
+                    log(DiscoveryDiagnostics.Event.CONSOLE,numbers("consoleKind" to kind,"consoleLevel" to if(level==android.webkit.ConsoleMessage.MessageLevel.ERROR)2 else 1))
+                }
+                return true
+            }
             override fun onReceivedTitle(v: WebView, title: String?) {
                 if (!closed && !securityBlocked && !loading && !failed) {
                     if(filtered) {
@@ -466,6 +509,7 @@ class WebViewController(
                     containUnsafeNavigation(w)
                     return
                 }
+                probe(w)
                 if(filtered) inspectFilter() else publishRoute(url,w.title)
             }
             handler.postDelayed(this,if(filtered) 500 else 1000)
@@ -563,6 +607,7 @@ class WebViewController(
     override fun checkpointRoute() = if(filtered) currentRoute() else currentRoute() ?: committedSafe
     override fun navigate(url: String) {
         if (closed || securityBlocked || !SecurityPolicy.internal(url)) return
+        diagnostics?.record(DiscoveryDiagnostics.Event.ACTION,DiscoveryDiagnostics.route(url),numbers("step" to 1))
         if(filter===ProjectFilter.Damaged) { hideFiltered("Filter configuration is unreadable. Reset app data to recover.");return }
         discoveryStarted=SystemClock.uptimeMillis();lastDiscoveryScan=0L
         hideFiltered("Checking connection to ChatGPT…")
@@ -576,6 +621,7 @@ class WebViewController(
         view?.loadUrl(url)
     }
     override fun reload() {
+        log(DiscoveryDiagnostics.Event.ACTION,numbers("step" to 2))
         if (closed || securityBlocked || filter===ProjectFilter.Damaged) return
         if (failed || !SecurityPolicy.internal(view?.url)) { navigate(committedSafe ?: SecurityPolicy.HOME); return }
         hideFiltered()
@@ -801,6 +847,7 @@ class WebViewController(
     override fun foreground() {
         if(closed) return
         foreground=true
+        log(DiscoveryDiagnostics.Event.FOREGROUND)
         view?.onResume()
         if(filtered) { hideFiltered();inspectFilter() }
         handler.removeCallbacks(pollTask)

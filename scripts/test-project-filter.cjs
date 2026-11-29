@@ -78,21 +78,11 @@ function makeEnvironment({href='https://chatgpt.com/',projects=[],chats=[],mainC
   assert.equal(e.result.counts.matches,2);
   assert.equal(e.result.counts.namedProjects,3);
   assert.deepEqual(Array.from(e.result.projects,p=>p.name),['TCG Card App','WebGPT Custom']);
-  assert.equal(e.projectAnchors[0].attrs['data-wg-project-allowed'],'1');
-  assert.equal(e.chatAnchors[0].attrs['data-wg-project-allowed'],'1');
-  assert.equal(e.projectAnchors[1].attrs['data-wg-project-allowed'],undefined);
-  assert.equal(e.projectAnchors[1].row.attrs['data-wg-hidden-surface'],'1');
-  assert.equal(e.standaloneAnchors[0].row.attrs['data-wg-hidden-surface'],'1');
-  assert.equal(e.gptAnchors[0].row.attrs['data-wg-hidden-surface'],'1');
-  assert.equal(e.navNewChat.attrs['data-wg-hidden-surface'],'1');
-  assert.equal(e.navSearch.attrs['data-wg-hidden-surface'],'1');
-  assert.equal(e.projectComposer.attrs['data-wg-hidden-surface'],undefined);
-  assert.equal(e.document.documentElement.attrs['data-wg-project-home'],'1');
-  assert.equal(e.document.documentElement.attrs['data-wg-main-blocked'],undefined);
-  assert.equal(typeof e.document.clickGuard,'function');
-  let prevented=false,stopped=false;
-  e.document.clickGuard({target:{closest(){return e.standaloneAnchors[0]}},preventDefault(){prevented=true},stopImmediatePropagation(){stopped=true}});
-  assert.equal(prevented,true);assert.equal(stopped,true);
+  assert.equal(e.style,null);
+  assert.equal(e.document.clickGuard,undefined);
+  assert.ok(e.rows.every(r=>Object.keys(r.attrs).length===0));
+  assert.ok(e.navAnchors.every(a=>Object.keys(a.attrs).length===0));
+  assert.equal(e.document.documentElement.attrs['data-wg-project-home'],undefined);
   e.document.readyState='loading';
   assert.equal(vm.runInNewContext(inspect,e.context).ready,false);
   e.document.readyState='complete';
@@ -173,7 +163,7 @@ for(const href of ['https://chatgpt.com/c/standalone','https://chatgpt.com/g/g-c
     search:true
   });
   assert.equal(e.result.home,true);
-  assert.equal(e.dialog.attrs['data-wg-hidden-surface'],'1');
+  assert.equal(e.dialog.attrs['data-wg-hidden-surface'],undefined); // home remains behind native opaque cover
 }
 {
   const e=makeEnvironment({href:'https://chatgpt.com/g/g-p-tcg/project?search=all',projects:[{id:'g-p-tcg',name:'TCG Card App'}],headings:['TCG Card App']});

@@ -10,7 +10,7 @@ Owner approved the following on 2026-11-27. Recording does not authorize impleme
 | v0.1.0 | First stable release after validation | Provisional |
 
 v0.0.1: [approved design](design/V0.0.1.md), [approved compact navigation UI revision](design/V0.0.1_NAVIGATION_UI_REVISION.md), [approved permanent project filter](design/V0.0.1_PROJECT_FILTER.md). v0.0.2: [approved experiment direction](design/V0.0.2_GECKOVIEW.md).
-The earlier [conversation-title filter](design/V0.0.1_CONVERSATION_FILTER.md) is superseded, retained for historical traceability only. The v0.0.1.1-dev candidate is not the approved project-filter implementation. Next development version: 0.0.1.3-dev (version code 4), preserving the separate v0.0.2 GeckoView milestone.
+The earlier [conversation-title filter](design/V0.0.1_CONVERSATION_FILTER.md) is superseded, retained for historical traceability only. The v0.0.1.1-dev candidate is not the approved project-filter implementation. Next development version: 0.0.1.4-dev (version code 5), preserving the separate v0.0.2 GeckoView milestone.
 
 Do not bundle two engines in one APK, change primary engine, or advance milestones without owner approval. Reassess later milestones using measured results.
 
@@ -21,3 +21,7 @@ Do not bundle two engines in one APK, change primary engine, or advance mileston
 ## v0.0.1.3 recovery
 
 [Approved project discovery, native landing and diagnostic export](design/V0.0.1.3_PROJECT_DISCOVERY.md). Owner device evidence: blank filtered landing; plus reports no verified matching projects. Membership detection remains unverified.
+
+## v0.0.1.4 emulator diagnostics
+
+[Approved diagnostic-first investigation](design/V0.0.1.4_EMULATOR_TRACE.md). v0.0.1.3 diagnostics exported successfully but detected zero projects; owner confirms login works. Separate read-only discovery from filtering and instrument live local emulator testing.
